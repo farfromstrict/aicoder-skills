@@ -5,6 +5,8 @@ description: 对指定代码或代码变更进行 code review
 
 ## 流程
 
-1. 确定范围：用户指定的代码/文件，或 `git diff`
+1. 确定范围：用户指定的代码/文件，或 `git diff <ref>..HEAD`
+   - 本文件即完整指令，禁止再 `ls` skill 目录或重读 SKILL.md
+   - 大 diff 落盘再 Read；范围统计与落盘合成一条命令
 2. 逐条回源文件验证真实代码与行号，禁止凭印象报告
 3. 输出 Markdown 报告：问题 + 结论（Approve / Comment / Request Changes）
