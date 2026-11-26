@@ -20,8 +20,7 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 ## 派发子代理
 
 - 用 **Agent 工具**派发，禁止自己直接审查（单块也必须派发）
-- N = chunks 数；一条消息并行派发 N 个
-- 每个 Agent 的 prompt：脚本 JSON 的 `agentPrompt` 字段（完整任务，直接传入，不要再包一层 Read）
+- N = `agentPrompts` 数组长度；一条消息并行派发 N 个，第 i 个传 `agentPrompts[i]`（每块独立任务，只含该块的 diff 与文件，不要把所有块塞给同一个子代理）
 - 主会话不读 diff 和源文件正文（token≈0）；收齐发现后进入步骤 3
 
 ## 多块合并协议
