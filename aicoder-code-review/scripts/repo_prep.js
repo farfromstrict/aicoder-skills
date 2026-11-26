@@ -209,6 +209,8 @@ const sourceLines = files.map((f) => `- ${path.join(projectRoot, f.path)}`).join
 const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
 const agentPrompt = template.replace('{{CHUNKS}}', chunkLines).replace('{{SOURCES}}', sourceLines).replace('{{FOCUS}}', focusText);
 
+// 紧凑输出（单行）：美化缩进会让 Bash 把多行 JSON 逐行回显，agentPrompt 内的 \n 转义序列
+// 在终端被折行误判为真实多行，导致 agent 无法直接提取、被迫落盘中转。紧凑单行避免此问题。
 process.stdout.write(JSON.stringify({
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir, agentPrompt,
-}, null, 2) + '\n');
+}) + '\n');
