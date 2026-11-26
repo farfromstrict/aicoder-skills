@@ -2,8 +2,8 @@
 'use strict';
 
 // 审查准备：验证 base/target 候选 ref + 变更统计 + diff 落盘（整份或分块），输出清单 JSON 到 stdout。
-// 用法: node repo_prep.js "<base候选,逗号分隔>" "<target候选,逗号分隔|HEAD>"
-// 固定 2 参数；候选由 LLM 按置信度排序给出；脚本只做验证与版本号展开，不做中文语义分词。
+// 用法: node repo_prep.js "<base候选,逗号分隔>" [target候选,逗号分隔]
+// 固定参数：base 必填，target 可省略（默认 HEAD）；候选由 LLM 按置信度排序、逗号分隔给出；脚本只做验证与版本号展开，不做中文语义分词。
 
 const fs = require('fs');
 const os = require('os');
