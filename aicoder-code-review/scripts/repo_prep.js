@@ -198,6 +198,33 @@ if (changedLines <= THRESHOLD) {
 }
 
 files.forEach((f) => { f.chunk = chunkOf.get(f.path) || ''; });
+
+// 4. 生成任务包 task.md（供子代理 Read 的唯一输入；主会话不碰正文）
+const projectRoot = process.cwd();
+const taskPath = path.join(path.dirname(diffDir), 'task.md');
+const chunkLines = chunks.map((c) => `- ${path.join(diffDir, c.path)}`).join('\n');
+const sourceLines = files.map((f) => `- ${path.join(projectRoot, f.path)}`).join('\n');
+const task = [
+  '# 审查任务',
+  '',
+  '## 回源',
+  '- 变更 diff 分块：',
+  chunkLines || '（无）',
+  '- 回源文件列表（绝对路径）：',
+  sourceLines || '（无）',
+  '',
+  '## 审查要求',
+  '- 逐条回源文件验证，确认真实代码与行号后才报告，禁止凭 diff 印象',
+  '- 分级：🔴 合入即事故无兜底 / 🟡 生产行为异常的逻辑错误 / 🟢 风格命名注释 / 💡 建议',
+  '- 源码位置用 `行号:行号:路径` 代码块（例 `76:80:src/a.vue`，IDE 可点击跳转），修复方案用代码块',
+  '- 结论：任一 🔴 → 必须修改；仅 🟡🟢💡 → 建议修改；架构分歧 → 需先讨论；无问题 → 通过',
+  '',
+  '## 返回格式',
+  '# 简介和说明 → # 问题列表（## 级别 → ### N. 问题名称，编号全局连续）→ # 结论和汇总',
+  '四个级别分节固定出现，无问题的级别写「无」；报告须正文呈现。',
+].join('\n') + '\n';
+fs.writeFileSync(taskPath, task, 'utf8');
+
 process.stdout.write(JSON.stringify({
-  base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir,
+  base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir, taskFile: taskPath,
 }, null, 2) + '\n');
