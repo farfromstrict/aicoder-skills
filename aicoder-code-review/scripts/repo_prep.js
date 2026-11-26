@@ -64,8 +64,10 @@ function resolveRef(arg, label) {
 }
 
 // 1. 解析 base 与 target（target 缺省 HEAD）
+// 不判断新旧、不交换：code review 中方向不影响信息量，按用户给定顺序即可
 const baseRes = resolveRef(baseArg, '基线');
 const targetRes = resolveRef(targetArg && targetArg.trim() ? targetArg : 'HEAD', '目标');
+
 const base = baseRes.commit;
 const target = targetRes.commit;
 const baseRef = baseRes.ref;
