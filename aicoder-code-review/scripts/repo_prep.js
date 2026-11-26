@@ -2,22 +2,15 @@
 'use strict';
 
 // 审查准备：锁定基线 + 变更统计 + diff 落盘（按阈值整份或分块），输出清单 JSON 到 stdout。
-// 用法: node repo_prep.js <版本模式> <唯一输出目录> [变更行阈值=1500]
+// 用法: node repo_prep.js "<基线文本>" "<唯一输出目录>" [变更行阈值=1500]
+// 基线文本：用户指定的 diff ref，可为 tag/branch/SHA/版本号，也可为一句话（从中提取 ref）
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const [, , rawVer, outArg, thresholdArg] = process.argv;
-
-// 版本模式容错：从任意参数文本中提取版本号（兼容 "对比 v2.3.7 的修改" / "v2.3.7" / "2.3.7"）
-const verMatch = (rawVer || '').match(/v?\d+\.\d+(?:\.\d+)?/);
-const ver = verMatch ? verMatch[0] : '';
-if (!ver) {
-  process.stdout.write('错误：未能从参数中提取版本号。请传入形如 "2.3.7" 或 "对比 v2.3.7 的修改" 的文本。\n');
-  process.exit(1);
-}
+const [, , rawBase, outArg, thresholdArg] = process.argv;
 
 // 输出目录缺省：未指定时使用系统临时目录下的唯一路径
 const outDir = outArg || path.join(os.tmpdir(), `review-prep-${process.pid}`);
@@ -27,8 +20,11 @@ const MAX_BLOCK_LINES = 1800;
 const diffDir = path.join(path.resolve(outDir), 'diffs');
 fs.mkdirSync(diffDir, { recursive: true });
 
-function git(args) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
+function git(args, quiet) {
+  return execFileSync('git', args, {
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    stdio: quiet ? ['ignore', 'pipe', 'ignore'] : undefined,
+  }).trim();
 }
 function gitTry(args) {
   try { return git(args); } catch (_) { return ''; }
@@ -43,26 +39,47 @@ function countLines(content) {
   return content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
 }
 
-// 1. 候选展开：固定字符串匹配（不用正则，避免版本号中的 . 被当通配）
-const tags = gitTry(['tag', '-l', `*${ver}*`]).split('\n').filter(Boolean);
-const branches = gitTry(['branch', '-a']).split('\n')
-  .filter((line) => line.includes(ver))
-  .map((line) => line.replace(/^[*\s]+/, '').replace(/^remotes\/[^/]+\//, ''))
-  .filter(Boolean);
-const candidates = [...new Set([...tags, ...branches])];
+// 1. 基线解析：接受任意 ref（tag/branch/SHA/版本号），或一句话中的 ref
+function isValidRef(ref) {
+  try { git(['rev-parse', '--verify', `${ref}^{commit}`], true); return true; }
+  catch (_) { return false; }
+}
+
+const candidates = [];
+const raw = (rawBase || '').trim();
+
+// 1a. 整个参数直接作为 ref（最常见：cr_base / main / v2.3.7 / SHA）
+if (raw && !/\s/.test(raw)) candidates.push(raw);
+
+// 1b. 一句话按空白/标点切分，逐个尝试（兼容 "和 cr_base 的变更" / "对比 v2.3.7 的修改"）
+for (const tok of raw.split(/[\s,，。的了和对比与]+/).filter(Boolean)) {
+  if (!candidates.includes(tok)) candidates.push(tok);
+}
+
+// 1c. 版本号模糊匹配：文本含 x.y[.z] 时，展开 tag/branch 候选
+const ver = raw.match(/v?\d+\.\d+(?:\.\d+)?/);
+if (ver) {
+  const v = ver[0];
+  const tags = gitTry(['tag', '-l', `*${v}*`]).split('\n').filter(Boolean);
+  const branches = gitTry(['branch', '-a']).split('\n')
+    .filter((line) => line.includes(v))
+    .map((line) => line.replace(/^[*\s]+/, '').replace(/^remotes\/[^/]+\//, ''))
+    .filter(Boolean);
+  for (const ref of [...tags, ...branches]) if (!candidates.includes(ref)) candidates.push(ref);
+}
 
 // 2. 基线锁定：逐个验证，取第一个有效 commit
 let base = null;
 let baseRef = null;
 for (const ref of candidates) {
-  try {
+  if (isValidRef(ref)) {
     base = git(['rev-parse', '--verify', `${ref}^{commit}`]);
     baseRef = ref;
     break;
-  } catch (_) { /* 下一个候选 */ }
+  }
 }
 if (!base) {
-  process.stdout.write(`错误：未找到与 "${ver}" 匹配的有效基线 ref（已尝试候选：${candidates.join(', ') || '无'}）。版本模式应形如 "2.3.7"。\n`);
+  process.stdout.write(`错误：未能从基线文本 "${raw}" 解析出有效 ref（已尝试：${candidates.join(', ') || '无'}）。请传入 tag/branch/SHA 或含版本号的话。\n`);
   process.exit(1);
 }
 
