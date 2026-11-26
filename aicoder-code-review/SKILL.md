@@ -41,7 +41,7 @@ description: 对指定代码或代码变更进行 code review
 无
 
 # 结论和汇总
-评审结论：<Request Changes / Comment / Needs Discussion / Approve>
+评审结论：<请求修改 / 评论 / 需要讨论 / 通过>
 问题汇总表：| 编号 | 级别 | 问题 |
 ````
 
@@ -53,7 +53,7 @@ description: 对指定代码或代码变更进行 code review
 - 禁止：把结论前置到问题之前、用 `---` 分隔问题、在标题里加级别 emoji 替代 `## 级别` 分节
 
 判定：🔴 合入即事故无兜底 / 🟡 生产行为异常 / 🟢 风格命名注释类 / 💡 建议
-结论：任一 🔴 → Request Changes；仅 🟡🟢💡 → Comment；架构分歧 → Needs Discussion；无问题 → Approve
+结论：任一 🔴 → 请求修改；仅 🟡🟢💡 → 评论；架构分歧 → 需要讨论；无问题 → 通过
 
 ## 约束
 
