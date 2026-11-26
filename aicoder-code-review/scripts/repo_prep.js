@@ -2,7 +2,8 @@
 'use strict';
 
 // 审查准备：验证 base/target 候选 ref + 变更统计 + diff 落盘（整份或分块），输出清单 JSON 到 stdout。
-// 用法: node repo_prep.js "<base候选,逗号分隔>" [target候选,逗号分隔]
+// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选,逗号分隔]
+// base 传 WORKTREE 表示审查工作区（相对 HEAD，含未提交修改与未跟踪文件）；否则为 ref 对比。
 // 固定参数：base 必填，target 可省略（默认 HEAD）；候选由 LLM 按置信度排序、逗号分隔给出；脚本只做验证与版本号展开，不做中文语义分词。
 
 const fs = require('fs');
@@ -63,58 +64,103 @@ function resolveRef(arg, label) {
   process.exit(1);
 }
 
-// 1. 解析 base 与 target（target 缺省 HEAD）
-const baseRes0 = resolveRef(baseArg, '基线');
-const targetRes0 = resolveRef(targetArg && targetArg.trim() ? targetArg : 'HEAD', '目标');
-
-// 1b. 按 committer date 规范化方向：早的为 base、晚的为 target。
-//     用 committer date（非 author date），因为它反映 commit 进入历史的时间，兼容 cherry-pick/rebase。
-//     时间相同时保持用户给定顺序。
-function committerTime(commit) {
-  const n = Number(gitTry(['log', '-1', '--format=%ct', commit]));
-  return Number.isFinite(n) ? n : 0;
-}
-let baseRes = baseRes0;
-let targetRes = targetRes0;
+// 1. 模式判定：WORKTREE（工作区）或 REF（ref 对比）
+const worktree = (baseArg || '').trim().toUpperCase() === 'WORKTREE';
+let base, target, baseRef, targetRef, range, commits = 0, log = [];
 let normalized = false;
-if (committerTime(baseRes0.commit) > committerTime(targetRes0.commit)) {
-  [baseRes, targetRes] = [targetRes0, baseRes0];
-  normalized = true;
+const files = [];
+let changedLines = 0;
+
+// contentOf(paths)：取指定路径的 diff 文本。WORKTREE 用 git diff HEAD + --no-index（未跟踪文件）。
+function untrackedFiles() {
+  return gitTry(['ls-files', '--others', '--exclude-standard']).split('\n').filter(Boolean);
+}
+function contentOf(paths) {
+  if (!worktree) {
+    return execFileSync('git', ['diff', range, '--', ...paths],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  }
+  // 工作区：已跟踪修改（相对 HEAD）
+  let out = execFileSync('git', ['diff', 'HEAD', '--', ...paths],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  // 未跟踪文件：--no-index /dev/null <file>，生成「新增文件」diff（零副作用）
+  const untracked = untrackedFiles().filter((f) => !paths.length || paths.includes(f));
+  for (const f of untracked) {
+    try {
+      out += execFileSync('git', ['diff', '--no-index', '--', '/dev/null', f],
+        { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    } catch (e) { /* --no-index 有差异时退出码 1，stdout 仍有效 */ out += (e.stdout || ''); }
+  }
+  return out;
 }
 
-const base = baseRes.commit;
-const target = targetRes.commit;
-const baseRef = baseRes.ref;
-const targetRef = targetRes.ref;
-const range = `${base}...${target}`;
-const commits = Number(gitTry(['rev-list', '--count', `${base}..${target}`])) || 0;
-const log = gitTry(['log', '--format=%h %s', `${base}..${target}`])
-  .split('\n').filter(Boolean).slice(0, 10);
+if (worktree) {
+  base = target = 'WORKTREE';
+  baseRef = targetRef = 'WORKTREE';
+  // 已跟踪修改：name-status + numstat（相对 HEAD）
+  const statusMap = new Map();
+  gitTry(['diff', '--name-status', 'HEAD']).split('\n').filter(Boolean).forEach((line) => {
+    const [st, ...rest] = line.split('\t');
+    statusMap.set(rest.join('\t'), st);
+  });
+  gitTry(['diff', '--numstat', 'HEAD']).split('\n').filter(Boolean).forEach((line) => {
+    const [a, d, ...rest] = line.split('\t');
+    const filePath = rest.join('\t');
+    const added = a === '-' ? 0 : Number.parseInt(a, 10);
+    const deleted = d === '-' ? 0 : Number.parseInt(d, 10);
+    changedLines += added + deleted;
+    files.push({ path: filePath, status: statusMap.get(filePath) || '?', added, deleted });
+  });
+  // 未跟踪文件：整文件算新增行
+  for (const f of untrackedFiles()) {
+    const text = fs.readFileSync(f, 'utf8');
+    const added = countLines(text);
+    changedLines += added;
+    files.push({ path: f, status: 'A', added, deleted: 0 });
+  }
+} else {
+  // REF 模式：解析候选 + committer date 规范化
+  const baseRes0 = resolveRef(baseArg, '基线');
+  const targetRes0 = resolveRef(targetArg && targetArg.trim() ? targetArg : 'HEAD', '目标');
+  function committerTime(commit) {
+    const n = Number(gitTry(['log', '-1', '--format=%ct', commit]));
+    return Number.isFinite(n) ? n : 0;
+  }
+  let baseRes = baseRes0;
+  let targetRes = targetRes0;
+  if (committerTime(baseRes0.commit) > committerTime(targetRes0.commit)) {
+    [baseRes, targetRes] = [targetRes0, baseRes0];
+    normalized = true;
+  }
+  base = baseRes.commit;
+  target = targetRes.commit;
+  baseRef = baseRes.ref;
+  targetRef = targetRes.ref;
+  range = `${base}...${target}`;
+  commits = Number(gitTry(['rev-list', '--count', `${base}..${target}`])) || 0;
+  log = gitTry(['log', '--format=%h %s', `${base}..${target}`])
+    .split('\n').filter(Boolean).slice(0, 10);
+
+  const statusMap = new Map();
+  gitTry(['diff', '--name-status', range]).split('\n').filter(Boolean).forEach((line) => {
+    const [st, ...rest] = line.split('\t');
+    statusMap.set(rest.join('\t'), st);
+  });
+  gitTry(['diff', '--numstat', range]).split('\n').filter(Boolean).forEach((line) => {
+    const [a, d, ...rest] = line.split('\t');
+    const filePath = rest.join('\t');
+    const added = a === '-' ? 0 : Number.parseInt(a, 10);
+    const deleted = d === '-' ? 0 : Number.parseInt(d, 10);
+    changedLines += added + deleted;
+    files.push({ path: filePath, status: statusMap.get(filePath) || '?', added, deleted });
+  });
+}
 
 function diffToFile(name, paths) {
-  const content = execFileSync('git', ['diff', range, '--', ...paths],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const content = contentOf(paths);
   fs.writeFileSync(path.join(diffDir, name), content);
   return content;
 }
-
-// 2. 变更清单：name-status + numstat
-const statusMap = new Map();
-gitTry(['diff', '--name-status', range]).split('\n').filter(Boolean).forEach((line) => {
-  const [st, ...rest] = line.split('\t');
-  statusMap.set(rest.join('\t'), st);
-});
-
-const files = [];
-let changedLines = 0;
-gitTry(['diff', '--numstat', range]).split('\n').filter(Boolean).forEach((line) => {
-  const [a, d, ...rest] = line.split('\t');
-  const filePath = rest.join('\t');
-  const added = a === '-' ? 0 : Number.parseInt(a, 10);
-  const deleted = d === '-' ? 0 : Number.parseInt(d, 10);
-  changedLines += added + deleted;
-  files.push({ path: filePath, status: statusMap.get(filePath) || '?', added, deleted });
-});
 
 // 3. 落盘：≤阈值整份，>阈值按模块分块；超时长块按文件二次切分
 const chunks = [];
