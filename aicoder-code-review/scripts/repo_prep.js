@@ -226,5 +226,9 @@ if (chunks.length === 1) {
   output.projectRoot = projectRoot;
 }
 
+// 清单落盘 + 紧凑 stdout：清单以落盘文件为唯一权威来源，避免 Bash stdout 回显截断导致重复 ls 确认。
+const manifestPath = path.join(path.dirname(diffDir), 'manifest.json');
+output.manifestPath = manifestPath;
+fs.writeFileSync(manifestPath, JSON.stringify(output, null, 2));
 // 紧凑输出（单行）：美化缩进会让 Bash 把多行 JSON 逐行回显、prompt 内 \n 转义被误判为真实多行。
 process.stdout.write(JSON.stringify(output) + '\n');
