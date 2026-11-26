@@ -2,16 +2,17 @@
 'use strict';
 
 // 审查准备：验证 base/target 候选 ref + 变更统计 + diff 落盘（整份或分块），输出清单 JSON 到 stdout。
-// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选,逗号分隔]
+// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选,逗号分隔] [用户特殊要求]
 // base 传 WORKTREE 表示审查工作区（相对 HEAD，含未提交修改与未跟踪文件）；否则为 ref 对比。
-// 固定参数：base 必填，target 可省略（默认 HEAD）；候选由 LLM 按置信度排序、逗号分隔给出；脚本只做验证与版本号展开，不做中文语义分词。
+// 固定参数：base 必填，target 可省略（默认 HEAD）；第三参数为用户指令中的特殊要求（关注点/范围/输出偏好），原样拼进子代理任务，无则留空。
+// 候选由 LLM 按置信度排序、逗号分隔给出；脚本只做验证与版本号展开，不做中文语义分词。
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const [, , baseArg, targetArg] = process.argv;
+const [, , baseArg, targetArg, focusArg] = process.argv;
 const THRESHOLD = 1500;
 const MAX_BLOCK_LINES = 1800;
 const diffDir = path.join(os.tmpdir(), `review-prep-${process.pid}-${Date.now()}`, 'diffs');
@@ -205,7 +206,8 @@ const skillRoot = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt.md'), 'utf8');
 const chunkLines = chunks.map((c) => `- ${path.join(diffDir, c.path)}`).join('\n') || '（无）';
 const sourceLines = files.map((f) => `- ${path.join(projectRoot, f.path)}`).join('\n') || '（无）';
-const agentPrompt = template.replace('{{CHUNKS}}', chunkLines).replace('{{SOURCES}}', sourceLines);
+const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
+const agentPrompt = template.replace('{{CHUNKS}}', chunkLines).replace('{{SOURCES}}', sourceLines).replace('{{FOCUS}}', focusText);
 
 process.stdout.write(JSON.stringify({
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir, agentPrompt,

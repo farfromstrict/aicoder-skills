@@ -6,11 +6,12 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 
 ## 流程
 
-1. 判断审查对象并调用脚本 `node <skill根>/scripts/repo_prep.js "<base>" [target]`：
+1. 判断审查对象并调用脚本 `node <skill根>/scripts/repo_prep.js "<base>" [target] [特殊要求]`：
    - 用户没给 ref（「本次修改」「未提交变更」）→ base 传 `WORKTREE`（脚本审查工作区相对 HEAD，含未提交修改与未跟踪文件，零副作用）
    - 单 ref（如「和 cr_base 的变更」）→ base 传该 ref，target 省略（默认 HEAD）
    - 双 ref（如「对比 2.3.7 和 2.3.6」）→ base、target 按表述顺序传
    - 笔误或不确定（如 `cb_base`、`v2.3.7`）→ 多个候选逗号分隔、最可能的放第一个
+   - 用户指令含特殊要求（关注点/范围/输出偏好）→ 原样提取作为第三参数传；无则省略该参数
 
    （脚本内部负责 ref 验证、版本号展开、方向规范化、落盘，输出清单 JSON：base / target / 变更文件 / 块映射 / commit log。直接按清单执行，不自行查 ref、拆 diff 或改写脚本）
 2. 派发子代理（见「派发子代理」块）。
