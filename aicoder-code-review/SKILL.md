@@ -20,7 +20,8 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 ## 派发子代理
 
 - 用 **Agent 工具**派发，禁止自己直接审查（单块也必须派发）
-- N = `agentPrompts` 数组长度；一条消息并行派发 N 个，第 i 个传 `agentPrompts[i]`（每块独立任务，只含该块的 diff 与文件，不要把所有块塞给同一个子代理）
+- 脚本 JSON 有 `agentPrompts`（单变更）：一条消息并行派发，第 i 个传 `agentPrompts[i]`
+- 脚本 JSON 有 `needsGrouping: true`（大变更）：按契约链把 chunks 分组（判定同一问题的文件归同组，构成同一判定依据的不拆散），用 `template` 为每组拼 prompt（把 `{{CHUNKS}}` 换成该组 diff 块路径、`{{SOURCES}}` 换成该组源文件绝对路径、`{{FOCUS}}` 换成 `focusText`），一条消息并行派发 N 个；超长块在同一组内分多轮读，不拆成多个 Agent
 - 主会话不读 diff 和源文件正文（token≈0）；收齐发现后进入步骤 3
 
 ## 多块合并协议

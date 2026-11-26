@@ -200,20 +200,31 @@ if (changedLines <= THRESHOLD) {
 
 files.forEach((f) => { f.chunk = chunkOf.get(f.path) || ''; });
 
-// 4. 读模板，为每块拼装独立 agentPrompt（直接作为 Agent 工具的 prompt 传入，不落盘）
-// 单块时数组仅 1 项；多块时每块只含自己的 diff 与源文件，子代理真正分工、不重复读取。
+// 4. 按场景输出：
+// 小变更（单块）：直接拼好 agentPrompts（1 项），主会话零额外轮派发。
+// 大变更（多块）：输出 needsGrouping + template + chunks/files，由主会话按契约链分组后自行拼 prompt 派发。
 const projectRoot = process.cwd();
 const skillRoot = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt.md'), 'utf8');
 const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
-const agentPrompts = chunks.map((c) => {
-  const chunkLines = `- ${path.join(diffDir, c.path)}`;
-  const sourceLines = c.files.map((p) => `- ${path.join(projectRoot, p)}`).join('\n') || '（无）';
-  return template.replace('{{CHUNKS}}', chunkLines).replace('{{SOURCES}}', sourceLines).replace('{{FOCUS}}', focusText);
-});
 
-// 紧凑输出（单行）：美化缩进会让 Bash 把多行 JSON 逐行回显，prompt 内的 \n 转义序列
-// 在终端被折行误判为真实多行，导致 agent 无法直接提取、被迫落盘中转。紧凑单行避免此问题。
-process.stdout.write(JSON.stringify({
-  base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir, agentPrompts,
-}) + '\n');
+const output = {
+  base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir,
+};
+if (chunks.length === 1) {
+  const c = chunks[0];
+  const sourceLines = c.files.map((p) => `- ${path.join(projectRoot, p)}`).join('\n') || '（无）';
+  output.agentPrompts = [template
+    .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
+    .replace('{{SOURCES}}', sourceLines)
+    .replace('{{FOCUS}}', focusText)];
+} else {
+  output.needsGrouping = true;
+  output.template = template;
+  output.focusText = focusText;
+  output.diffDir = diffDir;
+  output.projectRoot = projectRoot;
+}
+
+// 紧凑输出（单行）：美化缩进会让 Bash 把多行 JSON 逐行回显、prompt 内 \n 转义被误判为真实多行。
+process.stdout.write(JSON.stringify(output) + '\n');
