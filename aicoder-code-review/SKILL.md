@@ -7,6 +7,7 @@ description: 对指定代码或代码变更进行 code review
 
 1. 从用户指定中提取 base 与 target 两组候选 ref，按置信度排序（各 1~3 个，逗号分隔），调用 `scripts/repo_prep.js`：
    `node <skill根>/scripts/repo_prep.js "<base候选>" "<target候选|HEAD>" "/tmp/review-<时间戳>"`
+   参数不确定时运行 `node <skill根>/scripts/repo_prep.js --help` 查看说明。注意是三个参数：base、target、输出目录，缺一不可。
    - 单个 ref（如「和 cr_base 的变更」）：base=该 ref，target=HEAD
    - 两个 ref（如「对比 2.3.7 和 2.3.6」）：base 取较旧者，target 取较新者
    - 疑似笔误或不确定（如 `cb_base`、`v2.3.7`）：把最可能的放第一个，备选随后；脚本会逐个验证取第一个有效，并自动做版本号展开（v2.3.7 → release/v2.3.7）

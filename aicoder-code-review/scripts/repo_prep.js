@@ -12,6 +12,28 @@ const { execFileSync } = require('child_process');
 
 const [, , baseArg, targetArg, outArg, thresholdArg] = process.argv;
 
+if (baseArg === '--help' || baseArg === '-h') {
+  process.stdout.write([
+    '用法: node repo_prep.js "<base候选>" "<target候选|HEAD>" "<输出目录>" [阈值=1500]',
+    '',
+    '参数:',
+    '  base候选   : 逗号分隔的 ref 列表，按置信度排序，如 "cr_base" 或 "cb_base,cr_base"',
+    '  target候选 : 逗号分隔的 ref 列表，单个 ref 时传 HEAD；如 "2.3.7" 或 "HEAD"',
+    '  输出目录   : 唯一目录，如 /tmp/review-<时间戳>',
+    '  阈值       : 可选，默认 1500 行；超过则按模块分块落盘',
+    '',
+    '说明: 脚本逐个验证候选（取第一个有效），含版本号时自动展开 tag/branch（v2.3.7 → release/v2.3.7）。',
+    '      不做中文语义分词，语义判断由调用方完成。',
+  ].join('\n') + '\n');
+  process.exit(0);
+}
+
+// 参数个数防御：第 2 个参数像是输出目录时，提示缺 target
+if (targetArg && !outArg && /[/\\]|\/tmp|review-/.test(targetArg)) {
+  process.stdout.write(`错误：参数数量不对。检测到第 2 个参数 "${targetArg}" 像输出目录，但缺 target 候选。\n正确用法: node repo_prep.js "<base候选>" "<target候选|HEAD>" "<输出目录>"。可用 --help 查看说明。\n`);
+  process.exit(1);
+}
+
 // 输出目录缺省：未指定时使用系统临时目录下的唯一路径
 const outDir = outArg || path.join(os.tmpdir(), `review-prep-${process.pid}`);
 const THRESHOLD = Number.parseInt(thresholdArg || '1500', 10);
