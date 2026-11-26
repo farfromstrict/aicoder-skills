@@ -1,6 +1,7 @@
 ---
 name: aicoder-code-review
 description: 对指定代码或代码变更进行 code review
+allowed-tools: Read, Bash, Grep, Glob, Agent
 ---
 
 ## 流程
