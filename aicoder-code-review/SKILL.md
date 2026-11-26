@@ -17,7 +17,7 @@ description: 对指定代码或代码变更进行 code review
 
 ## 报告格式（必须逐字照抄标题层级与编号）
 
-```
+````markdown
 # 简介和说明
 <变更范围与整体评价>
 
@@ -43,7 +43,7 @@ description: 对指定代码或代码变更进行 code review
 # 结论和汇总
 评审结论：<Request Changes / Comment / Needs Discussion / Approve>
 问题汇总表：| 编号 | 级别 | 问题 |
-```
+````
 
 硬性规则：
 - 标题层级必须是 `#` 分块 → `##` 分级 → `### N. 问题名称`；编号全局连续，跨级别不重置
