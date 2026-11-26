@@ -5,18 +5,26 @@
 // 用法: node repo_prep.js <版本模式> <唯一输出目录> [变更行阈值=1500]
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const [, , ver, outArg, thresholdArg] = process.argv;
-if (!ver || !outArg) {
-  process.stderr.write('用法: node repo_prep.js <版本模式> <唯一输出目录> [变更行阈值]\n');
+const [, , rawVer, outArg, thresholdArg] = process.argv;
+
+// 版本模式容错：从任意参数文本中提取版本号（兼容 "对比 v2.3.7 的修改" / "v2.3.7" / "2.3.7"）
+const verMatch = (rawVer || '').match(/v?\d+\.\d+(?:\.\d+)?/);
+const ver = verMatch ? verMatch[0] : '';
+if (!ver) {
+  process.stdout.write('错误：未能从参数中提取版本号。请传入形如 "2.3.7" 或 "对比 v2.3.7 的修改" 的文本。\n');
   process.exit(1);
 }
 
+// 输出目录缺省：未指定时使用系统临时目录下的唯一路径
+const outDir = outArg || path.join(os.tmpdir(), `review-prep-${process.pid}`);
+
 const THRESHOLD = Number.parseInt(thresholdArg || '1500', 10);
 const MAX_BLOCK_LINES = 1800;
-const diffDir = path.join(path.resolve(outArg), 'diffs');
+const diffDir = path.join(path.resolve(outDir), 'diffs');
 fs.mkdirSync(diffDir, { recursive: true });
 
 function git(args) {
@@ -54,7 +62,7 @@ for (const ref of candidates) {
   } catch (_) { /* 下一个候选 */ }
 }
 if (!base) {
-  process.stderr.write(`未找到与 "${ver}" 匹配的有效基线 ref\n`);
+  process.stdout.write(`错误：未找到与 "${ver}" 匹配的有效基线 ref（已尝试候选：${candidates.join(', ') || '无'}）。版本模式应形如 "2.3.7"。\n`);
   process.exit(1);
 }
 
