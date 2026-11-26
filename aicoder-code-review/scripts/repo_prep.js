@@ -64,9 +64,23 @@ function resolveRef(arg, label) {
 }
 
 // 1. 解析 base 与 target（target 缺省 HEAD）
-// 不判断新旧、不交换：code review 中方向不影响信息量，按用户给定顺序即可
-const baseRes = resolveRef(baseArg, '基线');
-const targetRes = resolveRef(targetArg && targetArg.trim() ? targetArg : 'HEAD', '目标');
+const baseRes0 = resolveRef(baseArg, '基线');
+const targetRes0 = resolveRef(targetArg && targetArg.trim() ? targetArg : 'HEAD', '目标');
+
+// 1b. 按 committer date 规范化方向：早的为 base、晚的为 target。
+//     用 committer date（非 author date），因为它反映 commit 进入历史的时间，兼容 cherry-pick/rebase。
+//     时间相同时保持用户给定顺序。
+function committerTime(commit) {
+  const n = Number(gitTry(['log', '-1', '--format=%ct', commit]));
+  return Number.isFinite(n) ? n : 0;
+}
+let baseRes = baseRes0;
+let targetRes = targetRes0;
+let normalized = false;
+if (committerTime(baseRes0.commit) > committerTime(targetRes0.commit)) {
+  [baseRes, targetRes] = [targetRes0, baseRes0];
+  normalized = true;
+}
 
 const base = baseRes.commit;
 const target = targetRes.commit;
@@ -139,5 +153,5 @@ if (changedLines <= THRESHOLD) {
 
 files.forEach((f) => { f.chunk = chunkOf.get(f.path) || ''; });
 process.stdout.write(JSON.stringify({
-  base, baseRef, target, targetRef, commits, changedLines, log, files, chunks, outDir: diffDir,
+  base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks, outDir: diffDir,
 }, null, 2) + '\n');
