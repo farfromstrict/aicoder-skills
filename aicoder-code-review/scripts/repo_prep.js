@@ -25,7 +25,9 @@ const [baseArg, targetArg] = args;
 
 const THRESHOLD = 1500;
 const MAX_BLOCK_LINES = 1800;
-const outRoot = path.join(os.tmpdir(), `review-prep-${process.pid}-${Date.now()}`);
+// 两脚本约定：uid → workDir = os.tmpdir()/review-prep-<uid>。stdout 只给 uid，不给路径。
+const uid = `${process.pid}-${Date.now()}`;
+const outRoot = path.join(os.tmpdir(), `review-prep-${uid}`);
 const diffDir = path.join(outRoot, 'diffs');
 fs.mkdirSync(diffDir, { recursive: true });
 
@@ -228,7 +230,7 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 const added = files.reduce((a, f) => a + (f.added || 0), 0);
 const deleted = files.reduce((a, f) => a + (f.deleted || 0), 0);
 const summary = `${files.length} 文件 / +${added}−${deleted}` + (commits ? ` / ${commits} 提交` : '');
-const brief = { divide: chunks.length > 1, workDir: outRoot, summary };
+const brief = { divide: chunks.length > 1, uid, summary };
 if (chunks.length <= 1) {
   // 单块：直接拼 prompt 落盘，LLM 零拼装
   const c = chunks[0];
