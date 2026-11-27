@@ -2,7 +2,8 @@
 'use strict';
 
 // 第3阶段：按 LLM 预分组拼 prompt 落盘。
-// 用法: node build_subagent_prompt.js <manifestPath> "<分组字符串>"
+// 用法: node build_subagent_prompt.js <workDir> "<分组字符串>"
+// workDir 取自步骤1 stdout；脚本内部约定 manifest 位于 workDir/manifest.json。
 // 分组字符串：逗号分隔组内 chunk，空格分隔不同组，例如：
 //   "fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"
 // 输出: stdout 极简 JSON { agentPromptFiles: [绝对路径...] }，prompt 正文只落盘不进 stdout。
@@ -10,15 +11,16 @@
 const fs = require('fs');
 const path = require('path');
 
-const [, , manifestArg, groupsStr] = process.argv;
-if (!manifestArg || !groupsStr) {
-  process.stdout.write('错误：用法 node build_subagent_prompt.js <manifestPath> "<分组字符串>"\n');
+const [, , workDirArg, groupsStr] = process.argv;
+if (!workDirArg || !groupsStr) {
+  process.stdout.write('错误：用法 node build_subagent_prompt.js <workDir> "<分组字符串>"\n');
   process.exit(1);
 }
 function die(msg) { process.stdout.write('错误：' + msg + '\n'); process.exit(1); }
 
+const manifestPath = path.join(path.resolve(workDirArg), 'manifest.json');
 let manifest;
-try { manifest = JSON.parse(fs.readFileSync(manifestArg, 'utf8')); }
+try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); }
 catch (e) { die('manifest 读取失败: ' + e.message); }
 
 // 逗号分隔组内、空格分隔组
@@ -30,7 +32,7 @@ const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt
 const focusText = (manifest.focusText || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
 const diffDir = manifest.diffDir;
 const projectRoot = manifest.projectRoot || process.cwd();
-const outDir = path.join(path.dirname(manifestArg), 'prompts');
+const outDir = path.join(path.resolve(workDirArg), 'prompts');
 fs.mkdirSync(outDir, { recursive: true });
 
 const chunkFiles = new Map(manifest.chunks.map(c => [c.path, c.files]));

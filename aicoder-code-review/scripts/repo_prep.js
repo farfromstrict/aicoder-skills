@@ -224,8 +224,11 @@ const manifest = {
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
-// stdout 极简输出
-const brief = { divide: chunks.length > 1, workDir: outRoot, manifestPath };
+// stdout 极简输出（含变更范围摘要，供主会话写报告简介）
+const added = files.reduce((a, f) => a + (f.added || 0), 0);
+const deleted = files.reduce((a, f) => a + (f.deleted || 0), 0);
+const summary = `${files.length} 文件 / +${added}−${deleted}` + (commits ? ` / ${commits} 提交` : '');
+const brief = { divide: chunks.length > 1, workDir: outRoot, summary };
 if (chunks.length <= 1) {
   // 单块：直接拼 prompt 落盘，LLM 零拼装
   const c = chunks[0];
