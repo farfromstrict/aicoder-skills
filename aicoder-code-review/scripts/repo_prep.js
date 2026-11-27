@@ -244,20 +244,28 @@ if (exts.has('.js') || exts.has('.ts') || exts.has('.jsx') || exts.has('.tsx')) 
 if (exts.has('.java')) checklistFiles.push('java-checklist.md');
 if (dims['ai-pitfalls']) checklistFiles.push('ai-code-pitfalls.md');
 if (dims.security) checklistFiles.push('security-checklist.md');
-let checklistsText = '';
-for (const f of checklistFiles) {
-  const p = path.join(skillRoot, 'references', f);
-  if (fs.existsSync(p)) checklistsText += '\n### ' + f + '\n' + fs.readFileSync(p, 'utf8');
-}
-for (const ruleDir of [path.join(projectRoot, '.aicoder', 'code-review', 'rules'), path.join(skillRoot, 'references', 'rules')]) {
-  if (fs.existsSync(ruleDir)) {
-    for (const f of fs.readdirSync(ruleDir).filter(x => x.endsWith('.md'))) {
-      checklistsText += '\n### rules/' + f + '\n' + fs.readFileSync(path.join(ruleDir, f), 'utf8');
+// 按优先级从低到高拼：预置清单 → 用户级规则 → 项目级规则（高优先级在后，覆盖低优先级）
+const readDir = (dir, prefix) => {
+  let out = '';
+  if (fs.existsSync(dir)) {
+    for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.md'))) {
+      out += '\n### ' + prefix + '/' + f + '\n' + fs.readFileSync(path.join(dir, f), 'utf8');
     }
   }
+  return out;
+};
+let presetText = '';
+for (const f of checklistFiles) {
+  const p = path.join(skillRoot, 'references', f);
+  if (fs.existsSync(p)) presetText += '\n### ' + f + '\n' + fs.readFileSync(p, 'utf8');
 }
+const userRules = readDir(path.join(skillRoot, 'references', 'rules'), 'user-rules');
+const projectRules = readDir(path.join(projectRoot, '.aicoder', 'code-review', 'rules'), 'project-rules');
 const checklistsPath = path.join(outRoot, 'checklists.md');
-fs.writeFileSync(checklistsPath, checklistsText.trim() || '（无适用清单与规则）');
+const header = '# 审查清单与规则\n\n优先级（高覆盖低）：项目级规则 > 用户级规则 > 预置清单。\n'
+  + '同一检查点冲突时以高优先级为准；高优先级明确「允许 / 不算问题」的，不得按低优先级报告。\n';
+const body = presetText + userRules + projectRules;
+fs.writeFileSync(checklistsPath, (body.trim() ? header + body : '（无适用清单与规则）'));
 
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,

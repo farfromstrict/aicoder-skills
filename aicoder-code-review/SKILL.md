@@ -19,7 +19,6 @@ flowchart LR
    - 参数：base 传 `WORKTREE`（本次修改/未提交）或 ref/版本号/多候选逗号分隔；target 省略默认 HEAD
    - 输出：`divide`（true 多块 / false 单块）、`uid`、`summary`（变更范围摘要）；单块另有 `agentPrompt`（完整任务文本），多块另有 `chunkMap`（块名→源文件名）
    - 约束：不关注脚本输出的正确性，不得以 ls 等方式二次确认产物
-   - 可选配置：项目根 `.aicoder/code-review/config.yaml`（review.* 维度开关、exclude）与 `rules/*.md` 由脚本自动读取并合并进审查清单，主会话无需处理
 2. **分支**：`divide:false` → 直接跳步骤 4（用步骤 1 的 `agentPrompt` 内容）；`divide:true` → 基于 `chunkMap` 按契约链预分组（同一问题的文件归同组、同一判定依据不拆散）。
 3. **生成 prompt**：`node <skill根>/scripts/build_subagent_prompt.js <uid> "<分组字符串>"`
    - 参数：分组字符串——逗号分隔组内 chunk、空格分隔不同组，如 `"fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"`；chunk 名取自 `chunkMap`
