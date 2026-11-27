@@ -1,29 +1,29 @@
 #!/usr/bin/env node
 'use strict';
 
-// 第2阶段：按 LLM 预分组拼 prompt 落盘。
-// 用法: node build_prompts.js <manifest.json路径> <groups.json路径>
-// groups.json 格式: [["chunk1.diff","chunk2.diff"], ["chunk3.diff"], ...] —— 每项是一组的 diff 块文件名
-// 输出: stdout 输出 JSON { agentPromptFiles: [绝对路径...] }，每个文件是一份完整子代理 prompt。
+// 第3阶段：按 LLM 预分组拼 prompt 落盘。
+// 用法: node build_subagent_prompt.js <manifestPath> "<分组字符串>"
+// 分组字符串：逗号分隔组内 chunk，空格分隔不同组，例如：
+//   "fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"
+// 输出: stdout 极简 JSON { agentPromptFiles: [绝对路径...] }，prompt 正文只落盘不进 stdout。
 
 const fs = require('fs');
 const path = require('path');
 
-const [, , manifestArg, groupsArg] = process.argv;
-if (!manifestArg || !groupsArg) {
-  process.stdout.write('错误：用法 node build_prompts.js <manifest.json> <groups.json>\n');
+const [, , manifestArg, groupsStr] = process.argv;
+if (!manifestArg || !groupsStr) {
+  process.stdout.write('错误：用法 node build_subagent_prompt.js <manifestPath> "<分组字符串>"\n');
   process.exit(1);
 }
-
 function die(msg) { process.stdout.write('错误：' + msg + '\n'); process.exit(1); }
 
-let manifest, groups;
+let manifest;
 try { manifest = JSON.parse(fs.readFileSync(manifestArg, 'utf8')); }
 catch (e) { die('manifest 读取失败: ' + e.message); }
-try { groups = JSON.parse(fs.readFileSync(groupsArg, 'utf8')); }
-catch (e) { die('groups 读取失败: ' + e.message); }
 
-if (!Array.isArray(groups) || !groups.length) die('groups 必须是非空数组');
+// 逗号分隔组内、空格分隔组
+const groups = groupsStr.trim().split(/\s+/).map(g => g.split(',').filter(Boolean)).filter(g => g.length);
+if (!groups.length) die('分组字符串为空');
 
 const skillRoot = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt.md'), 'utf8');
@@ -33,9 +33,7 @@ const projectRoot = manifest.projectRoot || process.cwd();
 const outDir = path.join(path.dirname(manifestArg), 'prompts');
 fs.mkdirSync(outDir, { recursive: true });
 
-// chunk 名 → files 映射
 const chunkFiles = new Map(manifest.chunks.map(c => [c.path, c.files]));
-// 校验每组引用的 chunk 都存在
 const allChunks = new Set(manifest.chunks.map(c => c.path));
 for (const g of groups) {
   for (const c of g) {

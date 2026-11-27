@@ -6,14 +6,19 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 
 ## 流程
 
-1. 调用 `node <skill根>/scripts/repo_prep.js "<base候选>" [target] [特殊要求]`，参数规则：
-   - 用户没给 ref（「本次修改」）→ base 传 `WORKTREE`；单 ref → 传该 ref（target 省略）；双 ref → 按表述顺序传；不确定 → 多候选逗号分隔、最可能放第一个
-   - 特殊要求（关注点/范围/输出偏好）原样作第三参数，无则省略
-   - 脚本负责 ref 验证、方向规范化、diff 落盘，清单落盘到 `manifestPath`。**以 Read 落盘清单为准**，不解析 stdout 回显、不 ls 确认、不自行查 ref 或拆 diff。
-   - 清单有 `agentPrompts`（单变更）→ 直接派发；有 `needsGrouping: true`（大变更）→ 进入 1b
-1b.（仅大变更）按契约链预分组：把 chunks 分组（同一问题的文件归同组、同一判定依据不拆散），将分组结果写入 groups.json（格式：`[["chunk1.diff","chunk2.diff"], ["chunk3.diff"]]`，每项是一组的 diff 块名），然后调用 `node <skill根>/scripts/build_prompts.js <manifestPath> <groups.json路径>`，得到 `agentPromptPaths[]`（每组一份已拼好的 prompt 文件）。
-2. 派发子代理：用 Agent 工具，**N 个子代理在同一条消息内并行派发**（禁止逐条或等返回再发）；单变更传 `agentPrompts[i]`，大变更传"用 Read 读取 <agentPromptPaths[i]> 并严格遵守"。主会话不读 diff 和源码正文；超长块在同组内多轮读，不拆成多个 Agent。
-3. 基于子代理返回的发现，按「报告格式」在主会话内生成并正文输出完整报告；多块时先按「多块合并协议」合并。不得只给结论或链接。
+1. **准备**：`node <skill根>/scripts/repo_prep.js "<base候选>" [target] [--focus "特殊要求"]`
+   - 功能：验证 ref → 方向规范化 → diff 落盘（≤1500 行整份，>按模块分块，超 1800 行按文件二次切）→ 完整清单落盘 manifest.json
+   - 参数：base 传 `WORKTREE`（本次修改/未提交）或 ref/版本号/多候选逗号分隔；target 省略默认 HEAD；`--focus` 可独立出现（有 focus 无 target 时自动用 HEAD）
+   - 输出（stdout 极简）：`divide`（true 多块 / false 单块）、`workDir`、`manifestPath`；单块另有 `agentPromptFiles`，多块另有 `chunkMap`（块名→源文件名）
+   - 约束：**只读 stdout 极简字段，不读 manifest.json**（脚本用的），不 ls 确认、不自行查 ref 或拆 diff
+2. **分支**：`divide:false` → 直接跳步骤 4（用步骤 1 的 `agentPromptFiles`）；`divide:true` → 基于 `chunkMap` 按契约链预分组（同一问题的文件归同组、同一判定依据不拆散）。
+3. **生成 prompt**（仅 divide:true）：`node <skill根>/scripts/build_subagent_prompt.js <manifestPath> "<分组字符串>"`
+   - 功能：按分组拼 prompt 落盘到 `workDir/prompts/fN.md`
+   - 参数：分组字符串——逗号分隔组内 chunk、空格分隔不同组，如 `"fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"`；chunk 名取自 `chunkMap`
+   - 输出（stdout 极简）：`agentPromptFiles[]`（每组一份 prompt 文件路径）
+   - 约束：prompt 正文只落盘不进 stdout，无需写 groups.json
+4. **派发**：用 Agent 工具，**N 个子代理在同一条消息内并行派发**（禁止逐条或等返回再发），第 i 个 prompt 为"用 Read 读取 <agentPromptFiles[i]> 并严格遵守"。主会话不读 diff 和源码正文；超长块在同组内多轮读，不拆成多个 Agent。
+5. **报告**：基于子代理返回的发现，按「报告格式」在主会话内生成并正文输出完整报告；多块时先按「多块合并协议」合并。不得只给结论或链接。
 
 ## 多块合并协议
 
@@ -21,7 +26,7 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 
 - 收集各子代理的问题块，同文件同语义去重、同根因合并并保留全部位置
 - 问题按级别聚合、全局连续重编号（跨块不重置）
-- 结论取各块中最严重者（任一 🔴 → 必须修改）；变更范围从脚本 JSON 取，简介与汇总表由主会话基于全部发现统一生成
+- 结论取各块中最严重者（任一 🔴 → 必须修改）；变更范围从 manifest 取，简介与汇总表由主会话基于全部发现统一生成
 - 按「报告格式」模板输出完整报告
 
 ## 报告格式（主会话专用：基于子代理发现生成最终报告）

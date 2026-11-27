@@ -1,25 +1,31 @@
 #!/usr/bin/env node
 'use strict';
 
-// 审查准备：验证 base/target 候选 ref + 变更统计 + diff 落盘（整份或分块），输出清单 JSON 到 stdout。
-// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选] [特殊要求] [分组JSON] [复用outDir]
+// 审查准备：验证 base/target 候选 ref + 变更统计 + diff 落盘（整份或分块），输出极简清单到 stdout。
+// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选] [--focus "特殊要求"]
 // base 传 WORKTREE 表示审查工作区（相对 HEAD，含未提交修改与未跟踪文件）；否则为 ref 对比。
-// 两阶段（大变更）：第1次调用输出 needsGrouping + outDir；LLM 预分组后第2次调用传 groupsArg(JSON 数组，每项是一组的 chunk 文件名) + outDir，脚本按组拼 prompt 落盘并输出 agentPromptFiles。
-// 单块/单变更：第1次调用即输出 agentPrompts，无需第2次。
+// target 省略默认 HEAD；--focus 可独立出现（有 focus 无 target 时自动用 HEAD）。
+// stdout 极简：单块给 divide:false + agentPromptFiles；多块给 divide:true + chunkMap（块名→源文件名，供 LLM 预分组）。
+// 完整清单落盘 manifest.json（仅脚本读，LLM 不读）。
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const [, , baseArg, targetArg, focusArg, groupsArg, outDirArg] = process.argv;
+const args = process.argv.slice(2);
+// 解析 --focus（可独立出现，不占 target 位）
+let focusArg = '';
+const focusIdx = args.findIndex(a => a === '--focus');
+if (focusIdx >= 0) {
+  focusArg = args[focusIdx + 1] || '';
+  args.splice(focusIdx, 2);
+}
+const [baseArg, targetArg] = args;
 
-// 第2阶段：传入 outDir + groupsArg 时，只需按已有 diff 拼 prompt，不重复生成 diff。
-// 但仍需 files/chunks 信息——从落盘的 manifest.json 读取。
-const RESUME_DIR = outDirArg ? path.resolve(outDirArg) : null;
 const THRESHOLD = 1500;
 const MAX_BLOCK_LINES = 1800;
-const outRoot = RESUME_DIR || path.join(os.tmpdir(), `review-prep-${process.pid}-${Date.now()}`);
+const outRoot = path.join(os.tmpdir(), `review-prep-${process.pid}-${Date.now()}`);
 const diffDir = path.join(outRoot, 'diffs');
 fs.mkdirSync(diffDir, { recursive: true });
 
@@ -205,35 +211,36 @@ if (changedLines <= THRESHOLD) {
 
 files.forEach((f) => { f.chunk = chunkOf.get(f.path) || ''; });
 
-// 4. 按场景输出：
-// 小变更（单块）：直接拼好 agentPrompts（1 项），主会话零额外轮派发。
-// 大变更（多块）：输出 needsGrouping + template + chunks/files，由主会话按契约链分组后自行拼 prompt 派发。
+// 4. 完整清单落盘（仅脚本读，LLM 不读）；stdout 只给 LLM 决策必需的极简字段。
 const projectRoot = process.cwd();
 const skillRoot = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt.md'), 'utf8');
 const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
 
-const output = {
+const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
-  outDir: diffDir, workDir: outRoot,
+  diffDir, workDir: outRoot, focusText, projectRoot,
 };
-if (chunks.length === 1) {
+const manifestPath = path.join(outRoot, 'manifest.json');
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+// stdout 极简输出
+const brief = { divide: chunks.length > 1, workDir: outRoot, manifestPath };
+if (chunks.length <= 1) {
+  // 单块：直接拼 prompt 落盘，LLM 零拼装
   const c = chunks[0];
+  const promptsDir = path.join(outRoot, 'prompts');
+  fs.mkdirSync(promptsDir, { recursive: true });
   const sourceLines = c.files.map((p) => `- ${path.join(projectRoot, p)}`).join('\n') || '（无）';
-  output.agentPrompts = [template
+  const prompt = template
     .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
     .replace('{{SOURCES}}', sourceLines)
-    .replace('{{FOCUS}}', focusText)];
+    .replace('{{FOCUS}}', focusText);
+  const fp = path.join(promptsDir, 'f1.md');
+  fs.writeFileSync(fp, prompt);
+  brief.agentPromptFiles = [fp];
 } else {
-  output.needsGrouping = true;
-  output.focusText = focusText;
-  output.diffDir = diffDir;
-  output.projectRoot = projectRoot;
+  // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号
+  brief.chunkMap = chunks.map(c => [c.path, c.files.map(f => f.split('/').pop())]);
 }
-
-// 清单落盘 + 紧凑 stdout：清单以落盘文件为唯一权威来源，避免 Bash stdout 回显截断导致重复 ls 确认。
-const manifestPath = path.join(path.dirname(diffDir), 'manifest.json');
-output.manifestPath = manifestPath;
-fs.writeFileSync(manifestPath, JSON.stringify(output, null, 2));
-// 紧凑输出（单行）：美化缩进会让 Bash 把多行 JSON 逐行回显、prompt 内 \n 转义被误判为真实多行。
-process.stdout.write(JSON.stringify(output) + '\n');
+process.stdout.write(JSON.stringify(brief) + '\n');
