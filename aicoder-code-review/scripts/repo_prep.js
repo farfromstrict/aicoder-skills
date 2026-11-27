@@ -261,15 +261,15 @@ for (const f of checklistFiles) {
 }
 const userRules = readDir(path.join(skillRoot, 'references', 'rules'), 'user-rules');
 const projectRules = readDir(path.join(projectRoot, '.aicoder', 'code-review', 'rules'), 'project-rules');
-const checklistsPath = path.join(outRoot, 'checklists.md');
+const checklistPath = path.join(outRoot, 'checklist.md');
 const header = '# 审查清单与规则\n\n优先级（高覆盖低）：项目级规则 > 用户级规则 > 预置清单。\n'
   + '同一检查点冲突时以高优先级为准；高优先级明确「允许 / 不算问题」的，不得按低优先级报告。\n';
 const body = presetText + userRules + projectRules;
-fs.writeFileSync(checklistsPath, (body.trim() ? header + body : '（无适用清单与规则）'));
+fs.writeFileSync(checklistPath, (body.trim() ? header + body : '（无适用清单与规则）'));
 
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
-  diffDir, workDir: outRoot, focusText, projectRoot, checklistsPath, excludes,
+  diffDir, workDir: outRoot, focusText, projectRoot, checklistPath, excludes,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -286,7 +286,7 @@ if (chunks.length <= 1) {
   brief.agentPrompt = template
     .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
     .replace('{{SOURCES}}', sourceLines)
-    .replace('{{CHECKLISTS}}', `- ${checklistsPath}`)
+    .replace('{{CHECKLIST}}', `- ${checklistPath}`)
     .replace('{{FOCUS}}', focusText);
 } else {
   // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号

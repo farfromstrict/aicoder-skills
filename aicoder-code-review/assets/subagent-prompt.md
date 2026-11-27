@@ -9,7 +9,7 @@
 - 回源文件（绝对路径）：
 {{SOURCES}}
 - 审查清单与规则（与源文件一并并发 Read）：
-{{CHECKLISTS}}
+{{CHECKLIST}}
 
 ## 审查要求
 
