@@ -6,24 +6,14 @@ allowed-tools: Read, Bash, Grep, Glob, Agent
 
 ## 流程
 
-1. 判断审查对象并调用脚本 `node <skill根>/scripts/repo_prep.js "<base>" [target] [特殊要求]`：
-   - 用户没给 ref（「本次修改」「未提交变更」）→ base 传 `WORKTREE`（脚本审查工作区相对 HEAD，含未提交修改与未跟踪文件，零副作用）
-   - 单 ref（如「和 cr_base 的变更」）→ base 传该 ref，target 省略（默认 HEAD）
-   - 双 ref（如「对比 2.3.7 和 2.3.6」）→ base、target 按表述顺序传
-   - 笔误或不确定（如 `cb_base`、`v2.3.7`）→ 多个候选逗号分隔、最可能的放第一个
-   - 用户指令含特殊要求（关注点/范围/输出偏好）→ 原样提取作为第三参数传；无则省略该参数
-
-   （脚本内部负责 ref 验证、版本号展开、方向规范化、落盘，并把清单 JSON 落盘到 stdout 清单的 `manifestPath`；清单含 base / target / 变更文件 / 块映射 / commit log。**以 Read 落盘清单为准**，不解析 stdout 回显、不再 ls 确认 diff 文件是否生成——清单已含全部块路径与行数。禁止自行查 ref、拆 diff 或改写脚本）
-2. 派发子代理（见「派发子代理」块）。
+1. 调用 `node <skill根>/scripts/repo_prep.js "<base候选>" [target] [特殊要求]`，参数规则：
+   - 用户没给 ref（「本次修改」）→ base 传 `WORKTREE`；单 ref → 传该 ref（target 省略）；双 ref → 按表述顺序传；不确定 → 多候选逗号分隔、最可能放第一个
+   - 特殊要求（关注点/范围/输出偏好）原样作第三参数，无则省略
+   - 脚本负责 ref 验证、方向规范化、diff 落盘，清单落盘到 `manifestPath`。**以 Read 落盘清单为准**，不解析 stdout 回显、不 ls 确认、不自行查 ref 或拆 diff。
+   - 清单有 `agentPrompts`（单变更）→ 直接派发；有 `needsGrouping: true`（大变更）→ 进入 1b
+1b.（仅大变更）按契约链预分组：把 chunks 分组（同一问题的文件归同组、同一判定依据不拆散），将分组结果写入 groups.json（格式：`[["chunk1.diff","chunk2.diff"], ["chunk3.diff"]]`，每项是一组的 diff 块名），然后调用 `node <skill根>/scripts/build_prompts.js <manifestPath> <groups.json路径>`，得到 `agentPromptPaths[]`（每组一份已拼好的 prompt 文件）。
+2. 派发子代理：用 Agent 工具，**N 个子代理在同一条消息内并行派发**（禁止逐条或等返回再发）；单变更传 `agentPrompts[i]`，大变更传"用 Read 读取 <agentPromptPaths[i]> 并严格遵守"。主会话不读 diff 和源码正文；超长块在同组内多轮读，不拆成多个 Agent。
 3. 基于子代理返回的发现，按「报告格式」在主会话内生成并正文输出完整报告；多块时先按「多块合并协议」合并。不得只给结论或链接。
-
-## 派发子代理
-
-- 用 **Agent 工具**派发，禁止自己直接审查（单块也必须派发）
-- 脚本 JSON 有 `agentPrompts`（单变更）：一条消息并行派发，第 i 个传 `agentPrompts[i]`
-- 脚本 JSON 有 `needsGrouping: true`（大变更）：按契约链把 chunks 分组（判定同一问题的文件归同组，构成同一判定依据的不拆散），用 `template` 为每组拼 prompt（把 `{{CHUNKS}}` 换成该组 diff 块路径、`{{SOURCES}}` 换成该组源文件绝对路径、`{{FOCUS}}` 换成 `focusText`），一条消息并行派发 N 个；超长块在同一组内分多轮读，不拆成多个 Agent
-- **并行硬约束**：N 个子代理必须在同一条消息内用 N 个 Agent tool 调用派发，禁止逐条派发、禁止等上一个返回再发下一个；每个 prompt 独立完整，互不依赖
-- 主会话不读 diff 和源文件正文（token≈0）；收齐发现后进入步骤 3
 
 ## 多块合并协议
 
