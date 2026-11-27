@@ -6,26 +6,13 @@ allowed-tools: Bash, Agent
 
 ## 流程
 
-整体架构（主会话只做协调、不读 diff / 源码正文；脚本负责落盘产物；子代理并行审查）：
-
 ```mermaid
-flowchart TB
-    subgraph ORCH["主会话 · 只协调"]
-        direction TB
-        A["1 准备<br/>repo_prep.js"] -->|"极简 stdout<br/>divide / workDir / summary<br/>单块 agentPromptFiles · 多块 chunkMap"| B{"2 divide?"}
-        B -->|"false 单块"| E
-        B -->|"true 多块"| C["预分组<br/>chunkMap → 分组字符串"]
-        C --> D["3 生成 prompt<br/>build_subagent_prompt.js"]
-        D -->|"agentPromptFiles[]"| E["4 派发<br/>同一消息 N 个 Agent"]
-        E --> F["5 报告<br/>合并发现 → 正文输出"]
-    end
-
-    A -.->|"落盘 manifest + diffs"| FS[("workDir 临时目录")]
-    D -.->|"落盘 prompts/fN.md"| FS
-    FS -.->|"脚本读 manifest"| D
-    FS -.->|"子代理 Read fN.md"| SUB
-
-    SUB["子代理 general-purpose × N<br/>并行 · 独立上下文<br/>Read / Grep / Glob / Bash"] -->|"逐条发现"| F
+flowchart LR
+    A[1 准备] --> B{2 divide?}
+    B -- false 单块 --> D[4 派发]
+    B -- true 多块 --> C[3 生成 prompt]
+    C --> D
+    D --> E[5 报告]
 ```
 
 分步骤说明：
