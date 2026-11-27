@@ -5,7 +5,7 @@
 // 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选] [--focus "特殊要求"]
 // base 传 WORKTREE 表示审查工作区（相对 HEAD，含未提交修改与未跟踪文件）；否则为 ref 对比。
 // target 省略默认 HEAD；--focus 可独立出现（有 focus 无 target 时自动用 HEAD）。
-// stdout 极简：单块给 divide:false + agentPromptFiles；多块给 divide:true + chunkMap（块名→源文件名，供 LLM 预分组）。
+// stdout 极简：单块给 divide:false + agentPrompt（完整 prompt 内容，直接传 Agent）；多块给 divide:true + chunkMap（块名→源文件名，供 LLM 预分组）。
 // 完整清单落盘 manifest.json（仅脚本读，LLM 不读）。
 
 const fs = require('fs');
@@ -232,18 +232,13 @@ const deleted = files.reduce((a, f) => a + (f.deleted || 0), 0);
 const summary = `${files.length} 文件 / +${added}−${deleted}` + (commits ? ` / ${commits} 提交` : '');
 const brief = { divide: chunks.length > 1, uid, summary };
 if (chunks.length <= 1) {
-  // 单块：直接拼 prompt 落盘，LLM 零拼装
+  // 单块：直接拼好 prompt 放进 stdout（内容，不是路径），子代理首轮即可读源码、无需先读任务包
   const c = chunks[0];
-  const promptsDir = path.join(outRoot, 'prompts');
-  fs.mkdirSync(promptsDir, { recursive: true });
   const sourceLines = c.files.map((p) => `- ${path.join(projectRoot, p)}`).join('\n') || '（无）';
-  const prompt = template
+  brief.agentPrompt = template
     .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{FOCUS}}', focusText);
-  const fp = path.join(promptsDir, 'f1.md');
-  fs.writeFileSync(fp, prompt);
-  brief.agentPromptFiles = [fp];
 } else {
   // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号
   brief.chunkMap = chunks.map(c => [c.path, c.files.map(f => f.split('/').pop())]);

@@ -17,13 +17,15 @@ flowchart LR
 
 1. **准备**：`node <skill根>/scripts/repo_prep.js "<base候选>" [target] [--focus "特殊要求"]`
    - 参数：base 传 `WORKTREE`（本次修改/未提交）或 ref/版本号/多候选逗号分隔；target 省略默认 HEAD
-   - 输出：`divide`（true 多块 / false 单块）、`uid`（工作目录唯一标识，非路径）、`summary`（变更范围摘要）；单块另有 `agentPromptFiles`，多块另有 `chunkMap`（块名→源文件名）
+   - 输出：`divide`（true 多块 / false 单块）、`uid`、`summary`（变更范围摘要）；单块另有 `agentPrompt`（完整任务文本），多块另有 `chunkMap`（块名→源文件名）
    - 约束：不关注脚本输出的正确性，不得以 ls 等方式二次确认产物
-2. **分支**：`divide:false` → 直接跳步骤 4（用步骤 1 的 `agentPromptFiles`）；`divide:true` → 基于 `chunkMap` 按契约链预分组（同一问题的文件归同组、同一判定依据不拆散）。
+2. **分支**：`divide:false` → 直接跳步骤 4（用步骤 1 的 `agentPrompt` 内容）；`divide:true` → 基于 `chunkMap` 按契约链预分组（同一问题的文件归同组、同一判定依据不拆散）。
 3. **生成 prompt**：`node <skill根>/scripts/build_subagent_prompt.js <uid> "<分组字符串>"`
-   - 参数：第一参数为步骤 1 的 `uid`（脚本内部按约定拼出工作目录）；第二参数为分组字符串——逗号分隔组内 chunk、空格分隔不同组，如 `"fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"`；chunk 名取自 `chunkMap`
+   - 参数：分组字符串——逗号分隔组内 chunk、空格分隔不同组，如 `"fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"`；chunk 名取自 `chunkMap`
    - 输出：`agentPromptFiles[]`（每组一份 prompt 文件路径）
-4. **派发**：用 Agent 工具，**N 个子代理在同一条消息内并行派发**（禁止逐条或等返回再发），第 k 个（k=1…N）的 prompt 为"用 Read 读取 f{k}.md 并严格遵守"（f{k}.md 即 `agentPromptFiles` 中的第 k 个路径）。
+4. **派发**：用 Agent 工具，**N 个子代理在同一条消息内并行派发**（禁止逐条或等返回再发）：
+   - 单块：1 个子代理，prompt 直接传步骤 1 的 `agentPrompt` 内容（不要再包一层 Read）
+   - 多块：N 个子代理，第 k 个 prompt 为"用 Read 读取 f{k}.md 并严格遵守"（f{k}.md 即步骤 3 的 `agentPromptFiles` 第 k 个路径）
 5. **报告**：基于子代理返回的发现，按「报告格式」在主会话内生成并正文输出完整报告；变更范围取步骤 1 的 `summary`、整体评价取子代理的「整体评价」，汇总表由主会话基于全部发现统一生成；多块时先按「多块合并协议」合并。不得只给结论或链接。
 
 ## 多块合并协议
