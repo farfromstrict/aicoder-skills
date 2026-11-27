@@ -23,9 +23,9 @@ flowchart LR
 3. **生成 prompt**：`node <skill根>/scripts/build_subagent_prompt.js <uid> "<分组字符串>"`
    - 参数：分组字符串——逗号分隔组内 chunk、空格分隔不同组，如 `"fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"`；chunk 名取自 `chunkMap`
    - 输出：`agentPromptFiles[]`（每组一份 prompt 文件路径）
-4. **派发**：用 Agent 工具，**N 个子代理在同一条消息内并行派发**（禁止逐条或等返回再发）：
-   - 单块：1 个子代理，prompt 直接传步骤 1 的 `agentPrompt` 内容（不要再包一层 Read）
-   - 多块：N 个子代理，第 k 个 prompt 为"用 Read 读取 f{k}.md 并严格遵守"（f{k}.md 即步骤 3 的 `agentPromptFiles` 第 k 个路径）
+4. **派发**：用 Agent 工具，一次并行派发 N 个 subagent 任务：
+   - 单块：1 个 subagent，prompt 直接传步骤 1 的 `agentPrompt` 内容（不要包一层 Read）
+   - 多块：N 个 subagent，每个 subagent 都要读取对应 f{k}.md 并严格遵守（f{k} 即步骤 3 的 `agentPromptFiles` 第 k 项）
 5. **报告**：基于子代理返回的发现，按「报告格式」在主会话内生成并正文输出完整报告；变更范围取步骤 1 的 `summary`、整体评价取子代理的「整体评价」，汇总表由主会话基于全部发现统一生成；多块时先按「多块合并协议」合并。不得只给结论或链接。
 
 ## 多块合并协议
