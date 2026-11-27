@@ -6,6 +6,30 @@ allowed-tools: Bash, Agent
 
 ## 流程
 
+整体架构（主会话只做协调、不读 diff / 源码正文；脚本负责落盘产物；子代理并行审查）：
+
+```mermaid
+flowchart TB
+    subgraph ORCH["主会话 · 只协调"]
+        direction TB
+        A["1 准备<br/>repo_prep.js"] -->|"极简 stdout<br/>divide / workDir / summary<br/>单块 agentPromptFiles · 多块 chunkMap"| B{"2 divide?"}
+        B -->|"false 单块"| E
+        B -->|"true 多块"| C["预分组<br/>chunkMap → 分组字符串"]
+        C --> D["3 生成 prompt<br/>build_subagent_prompt.js"]
+        D -->|"agentPromptFiles[]"| E["4 派发<br/>同一消息 N 个 Agent"]
+        E --> F["5 报告<br/>合并发现 → 正文输出"]
+    end
+
+    A -.->|"落盘 manifest + diffs"| FS[("workDir 临时目录")]
+    D -.->|"落盘 prompts/fN.md"| FS
+    FS -.->|"脚本读 manifest"| D
+    FS -.->|"子代理 Read fN.md"| SUB
+
+    SUB["子代理 general-purpose × N<br/>并行 · 独立上下文<br/>Read / Grep / Glob / Bash"] -->|"逐条发现"| F
+```
+
+分步骤说明：
+
 1. **准备**：`node <skill根>/scripts/repo_prep.js "<base候选>" [target] [--focus "特殊要求"]`
    - 参数：base 传 `WORKTREE`（本次修改/未提交）或 ref/版本号/多候选逗号分隔；target 省略默认 HEAD；`--focus` 可独立出现（有 focus 无 target 时自动用 HEAD）
    - 输出（stdout 极简）：`divide`（true 多块 / false 单块）、`workDir`、`summary`（变更范围摘要）；单块另有 `agentPromptFiles`，多块另有 `chunkMap`（块名→源文件名）
