@@ -219,9 +219,49 @@ const skillRoot = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt.md'), 'utf8');
 const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
 
+// 读 config.yaml（简易 YAML 子集：review.* 开关 + exclude），筛适用清单并合并落盘
+const configPath = path.join(projectRoot, '.aicoder', 'code-review', 'config.yaml');
+let excludes = [];
+const dims = { security: true, 'ai-pitfalls': true, performance: true, maintainability: true };
+if (fs.existsSync(configPath)) {
+  const txt = fs.readFileSync(configPath, 'utf8');
+  const reviewBlock = txt.match(/^review:\s*$[\s\S]*?(?=^\S|\s*$)/m);
+  if (reviewBlock) {
+    for (const key of Object.keys(dims)) {
+      const m = reviewBlock[0].match(new RegExp('^\\s+' + key + ':\\s*(true|false)', 'm'));
+      if (m) dims[key] = m[1] === 'true';
+    }
+  }
+  const ex = txt.match(/^exclude:\s*\[([^\]]*)\]/m);
+  if (ex) excludes = ex[1].split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+}
+
+// 按扩展名选语言清单，按开关加 ai/security；再读两级用户规则
+const exts = new Set(files.map(f => path.extname(f.path).toLowerCase()));
+const checklistFiles = [];
+if (exts.has('.vue')) checklistFiles.push('vue-checklist.md');
+if (exts.has('.js') || exts.has('.ts') || exts.has('.jsx') || exts.has('.tsx')) checklistFiles.push('js-ts-checklist.md');
+if (exts.has('.java')) checklistFiles.push('java-checklist.md');
+if (dims['ai-pitfalls']) checklistFiles.push('ai-code-pitfalls.md');
+if (dims.security) checklistFiles.push('security-checklist.md');
+let checklistsText = '';
+for (const f of checklistFiles) {
+  const p = path.join(skillRoot, 'references', f);
+  if (fs.existsSync(p)) checklistsText += '\n### ' + f + '\n' + fs.readFileSync(p, 'utf8');
+}
+for (const ruleDir of [path.join(projectRoot, '.aicoder', 'code-review', 'rules'), path.join(skillRoot, 'references', 'rules')]) {
+  if (fs.existsSync(ruleDir)) {
+    for (const f of fs.readdirSync(ruleDir).filter(x => x.endsWith('.md'))) {
+      checklistsText += '\n### rules/' + f + '\n' + fs.readFileSync(path.join(ruleDir, f), 'utf8');
+    }
+  }
+}
+const checklistsPath = path.join(outRoot, 'checklists.md');
+fs.writeFileSync(checklistsPath, checklistsText.trim() || '（无适用清单与规则）');
+
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
-  diffDir, workDir: outRoot, focusText, projectRoot,
+  diffDir, workDir: outRoot, focusText, projectRoot, checklistsPath, excludes,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -238,6 +278,7 @@ if (chunks.length <= 1) {
   brief.agentPrompt = template
     .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
     .replace('{{SOURCES}}', sourceLines)
+    .replace('{{CHECKLISTS}}', `- ${checklistsPath}`)
     .replace('{{FOCUS}}', focusText);
 } else {
   // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号
