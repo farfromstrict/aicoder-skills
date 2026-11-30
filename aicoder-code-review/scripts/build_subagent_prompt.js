@@ -55,6 +55,7 @@ groups.forEach((group, i) => {
     .replace('{{CHUNKS}}', chunkLines)
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{CHECKLIST}}', manifest.checklistPath ? `- ${manifest.checklistPath}` : '（无适用清单与规则）')
+    .replace('{{LEVEL_RULE}}', manifest.levelRule || '')
     .replace('{{FOCUS}}', focusText);
   const fp = path.join(outDir, `f${i + 1}.md`);
   fs.writeFileSync(fp, prompt);

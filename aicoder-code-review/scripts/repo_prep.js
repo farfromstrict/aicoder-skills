@@ -25,6 +25,12 @@ const [baseArg, targetArg] = args;
 
 const THRESHOLD = 1500;
 const MAX_BLOCK_LINES = 1800;
+const projectRoot = process.cwd();
+const skillRoot = path.resolve(__dirname, '..');
+// config 解析结果（提前声明，分块判断与模板拼装都要用）
+let subagentMode = 'multi';   // single / multi
+let reviewLevel = 'standard'; // quick / standard / deep
+let levelRule = '';
 // 两脚本约定：uid → workDir = os.tmpdir()/review-prep-<uid>。stdout 只给 uid，不给路径。
 const uid = `${process.pid}-${Date.now()}`;
 const outRoot = path.join(os.tmpdir(), `review-prep-${uid}`);
@@ -176,6 +182,50 @@ function diffToFile(name, paths) {
   return content;
 }
 
+// 读 config.yaml（简易 YAML 子集）：checklist.* 开关 + review.level/subagent + exclude
+const configPath = path.join(projectRoot, '.aicoder', 'code-review', 'config.yaml');
+let excludes = [];
+const dims = { security: true, 'ai-pitfalls': true, performance: true, maintainability: true };
+if (fs.existsSync(configPath)) {
+  const txt = fs.readFileSync(configPath, 'utf8');
+  const block = (name) => {
+    const m = txt.match(new RegExp('^' + name + ':\\s*\\n([\\s\\S]*?)(?=^\\S|$)', 'm'));
+    if (!m) return '';
+    // (?=$) 在 m 模式会在行尾提前截断，取完整块：从块起点到下一个顶层 key 或文本末尾
+    const start = m.index;
+    const rest = txt.slice(start + name.length + 1);
+    const next = rest.search(/^\S/m);
+    return next < 0 ? rest : rest.slice(0, next);
+  };
+  const checklistBlock = block('checklist');
+  for (const key of Object.keys(dims)) {
+    const m = checklistBlock.match(new RegExp('^\\s+' + key + ':\\s*(true|false)', 'm'));
+    if (m) dims[key] = m[1] === 'true';
+  }
+  const reviewBlock = block('review');
+  const lv = reviewBlock.match(/^\s+level:\s*(quick|standard|deep)/m);
+  if (lv) reviewLevel = lv[1];
+  const sa = reviewBlock.match(/^\s+subagent:\s*(single|multi)/m);
+  if (sa) subagentMode = sa[1];
+  const ex = txt.match(/^exclude:\s*\[([^\]]*)\]/m);
+  if (ex) excludes = ex[1].split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+}
+
+// 按 review.level 生成额外读取规则文本
+const LEVEL_RULES = {
+  quick: '- 只读回源段列出的文件，禁止读取其他文件；基于已读内容审查，不追踪关联文件。',
+  standard: '- **按风险分级控制额外读取**：若需读取回源段之外的文件，先评估风险等级，严格按下表上限执行——\n\n'
+    + '  | 风险级别 | 额外读取上限 | 依据 | 典型场景 |\n'
+    + '  |---|---|---|---|\n'
+    + '  | 低 | 1 | 无运行时行为变化 | 文档、格式化、注释类变更 |\n'
+    + '  | 中 | 2 | 影响构建/schema，范围可枚举 | 配置、构建脚本、schema 变更 |\n'
+    + '  | 高 | 5 | 跨模块契约/并发需追踪 | 业务逻辑、鉴权、数据一致性相关代码 |\n\n'
+    + '  上限是硬约束；每读一个回源段之外的文件前，须确认它能证实/证伪具体疑点，并在发现中说明为何必须读。',
+  deep: '- 可自由追踪关联文件以坐实疑点；仍须与具体疑点关联，不做无关探查，纯静态审查约束不变。',
+};
+levelRule = LEVEL_RULES[reviewLevel];
+
+
 // 3. 落盘：≤阈值整份，>阈值按模块分块；超时长块按文件二次切分
 const chunks = [];
 const chunkOf = new Map();
@@ -183,7 +233,7 @@ function addChunk(name, content, paths) {
   chunks.push({ path: name, lines: countLines(content), files: paths });
 }
 
-if (changedLines <= THRESHOLD) {
+if (changedLines <= THRESHOLD || subagentMode === 'single') {
   const content = diffToFile('all.diff', []);
   addChunk('all.diff', content, files.map((f) => f.path));
   files.forEach((f) => chunkOf.set(f.path, 'all.diff'));
@@ -214,27 +264,8 @@ if (changedLines <= THRESHOLD) {
 files.forEach((f) => { f.chunk = chunkOf.get(f.path) || ''; });
 
 // 4. 完整清单落盘（仅脚本读，LLM 不读）；stdout 只给 LLM 决策必需的极简字段。
-const projectRoot = process.cwd();
-const skillRoot = path.resolve(__dirname, '..');
 const template = fs.readFileSync(path.join(skillRoot, 'assets', 'subagent-prompt.md'), 'utf8');
 const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审查范围与关注点执行）';
-
-// 读 config.yaml（简易 YAML 子集：review.* 开关 + exclude），筛适用清单并合并落盘
-const configPath = path.join(projectRoot, '.aicoder', 'code-review', 'config.yaml');
-let excludes = [];
-const dims = { security: true, 'ai-pitfalls': true, performance: true, maintainability: true };
-if (fs.existsSync(configPath)) {
-  const txt = fs.readFileSync(configPath, 'utf8');
-  const reviewBlock = txt.match(/^review:\s*$[\s\S]*?(?=^\S|\s*$)/m);
-  if (reviewBlock) {
-    for (const key of Object.keys(dims)) {
-      const m = reviewBlock[0].match(new RegExp('^\\s+' + key + ':\\s*(true|false)', 'm'));
-      if (m) dims[key] = m[1] === 'true';
-    }
-  }
-  const ex = txt.match(/^exclude:\s*\[([^\]]*)\]/m);
-  if (ex) excludes = ex[1].split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
-}
 
 // 按扩展名选语言清单，按开关加 ai/security；再读两级用户规则
 const exts = new Set(files.map(f => path.extname(f.path).toLowerCase()));
@@ -269,7 +300,7 @@ fs.writeFileSync(checklistPath, (body.trim() ? header + body : '（无适用清�
 
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
-  diffDir, workDir: outRoot, focusText, projectRoot, checklistPath, excludes,
+  diffDir, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -287,6 +318,7 @@ if (chunks.length <= 1) {
     .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{CHECKLIST}}', `- ${checklistPath}`)
+    .replace('{{LEVEL_RULE}}', levelRule)
     .replace('{{FOCUS}}', focusText);
 } else {
   // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号
