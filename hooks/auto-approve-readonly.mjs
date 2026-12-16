@@ -148,6 +148,7 @@ function firstMatch(rules, text) {
 function compileKinds(k, isUser) {
   return { deny: compile(k.deny, isUser), ask: compile(k.ask, isUser), allow: compile(k.allow, isUser) };
 }
+
 function compileLayer(layer) {
   if (!layer) return null;
   const p = layer.permissions;
@@ -712,6 +713,8 @@ if (REPLAY) {
 if (isFileTool) {
   const norm = p => String(p || '').replace(/\\/g, '/').toLowerCase();
   const target = norm(filePath);
+  // 展示文本保留原始大小写，只统一路径分隔符；规则匹配仍使用小写化的 target
+  const display = String(filePath || '').replace(/\\/g, '/');
 
   // 一个 layer 内跨 scope 取最优：deny > ask > allow（同层 ! 不改变此顺序）。
   function bestOfLayer(layerScopes, treatAskAsAllow) {
@@ -733,7 +736,7 @@ if (isFileTool) {
     const reason = r.decision === 'deny' ? (r.locked ? REASON.DENY_FILE_LOCKED : REASON.DENY_FILE_RULE)
       : r.decision === 'ask' ? REASON.ASK_FILE_RULE : REASON.ALLOW_FILE_RULE;
     return { level: r.decision, reason, rule: r.rule, kind: r.kind, layer: r.layer, scope: r.scope,
-      text: (r.decision === 'deny' ? '⛔ 文件deny' : r.decision === 'ask' ? '⚠️ 文件ask' : '✅ 文件allow') + '：' + truncate(target, 120) };
+      text: (r.decision === 'deny' ? '⛔ 文件deny' : r.decision === 'ask' ? '⚠️ 文件ask' : '✅ 文件allow') + '：' + truncate(display, 120) };
   }
   function modeDecisionFile(layer, mode) {
     return { level: 'allow', reason: layer === 'project' ? REASON.ALLOW_MODE_PROJECT
@@ -770,7 +773,7 @@ if (isFileTool) {
     res = modeDecisionFile('user', userLayer.mode);
   if (res && res.rule) trackHitEx(res.layer, res.scope, res.kind, res.rule);
   decision(res ? res.level : 'ask', res ? res.reason : REASON.ASK_UNKNOWN,
-    res ? res.text : '⚠️ 文件待确认：' + truncate(target, 120));
+    res ? res.text : '⚠️ 文件待确认：' + truncate(display, 120));
   process.exit(0);
 }
 
@@ -1039,7 +1042,7 @@ if (LOOP_RE.test(cmdNoQuoted)) {
 }
 if (/[\r\n]/.test(cmd) || hasScriptBlock(cmd) || COMPLEX_RE.test(cmdNoQuoted)) {
   const cm = cmdNoQuoted.match(/\b(function|if|elseif|try|catch|switch|filter|trap|param|begin|process|end)\b/i);
-  const detail = cm ? '：' + cm[1].toLowerCase() : (/[{}]/.test(cmdNoQuoted) ? '：脚本块 {}' : '');
+  const detail = cm ? '：' + cm[1] : (/[{}]/.test(cmdNoQuoted) ? '：脚本块 {}' : '');
   decision('ask', REASON.ASK_COMPLEX, '⚠️ 复杂结构' + detail);
   process.exit(0);
 }
