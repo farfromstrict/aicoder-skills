@@ -22,6 +22,7 @@ description: "在 tmux/herdr/hc/zellij 会话里读其它窗格作上下文、�
 
 ## 四、任务分流
 - 问编号/映射 → probe 输出已含答案，直接答，零工具调用
+- 读某窗格关联的文档/文件 → 先按 probe 给出的该窗格 cwd 定位：Glob `<cwd>/*.md` 后 Read；若 probe 信息不足以判断文档位置/内容（cwd 不对、文件不在该目录、或用户明指屏幕上的内容），再用 `ta.js read <pane>` 回读屏幕确认
 - 读日志/报错 → `ta.js read <pane> [lines]`，回读后答
 - 执行命令 → `ta.js send` 注入 → `ta.js read` 回读确认；一次一条，确认后再发下一条；长输出落盘再 Read
 
