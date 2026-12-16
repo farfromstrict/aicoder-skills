@@ -27,10 +27,15 @@ disable-model-invocation: true
    - **完成判定**：只有回执 `status=committed` 才算写回完成；`pendingConfirm` 不是完成，禁止输出「已标记 / 已修复 / 已关闭」
 6. **报告（最后一步）**：先 Read `<skill根>/assets/report-format.md`，再按其中排列编号、字段转换与模板在主会话内生成完整报告；范围取 `summary`，整体评价取子代理，汇总表统一生成。读完规格后不再发起工具调用。默认「问题汇总表」为最后一行；仅步骤 5 指定情况在表后空一行追加对应内容，此后不再输出任何内容
 
-## 台账补录（仅用户回复待确认提示时）
+## 台账补录与修复/复核（用户回复待确认提示或直接指示时）
 
 - 「接续 <id>」/「新建 <id>」：`node <skill根>/scripts/review_state.js commit-draft <draftId> --change <id>`（id 已存在则接续，不存在则新建）
-- 「忽略」：`node <skill根>/scripts/review_state.js drop-draft <draftId>`
+- 「修复 <findingId>」：`node <skill根>/scripts/review_state.js write <uid> - <<'EOF' {"verdicts":[{"id":"<findingId>","status":"resolved"}]} EOF`（也可在审查流程中一并写回）
+- 「忽略」：`node <skill根>/scripts/review_state.js drop-draft <draftId>`（不输出统计）
 - 「复核 <findingId> 通过」：`node <skill根>/scripts/review_state.js verify <uid> <findingId> --result pass [--note "说明"]`
 - 「复核 <findingId> 不通过」：`node <skill根>/scripts/review_state.js verify <uid> <findingId> --result fail [--note "说明"]`
-- `<draftId>` 取步骤 5 回执；成功后只回一句确认（如「已补录到 <changeId> 第 N 轮」/「已忽略」/「复核通过，已关闭」），不重出报告、不发起其他调用
+- `<draftId>` 取步骤 5 回执；除「忽略」外，成功后只回一句确认，并在下一行原样输出回执 `ledgerSummary`；不重出报告、不发起其他调用。示例：
+  ```
+  已补录到 fxkfpt-3171-user-token 第 2 轮。
+  当前变更：fxkfpt-3171-user-token，共 4 个问题，未决 2，已修复 1，忽略 1
+  ```
