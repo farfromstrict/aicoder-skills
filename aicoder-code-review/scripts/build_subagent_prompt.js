@@ -45,9 +45,12 @@ for (const g of groups) {
   }
 }
 
+const { buildReadBatches } = require('./read_batches');
+
 const agentPromptFiles = [];
 groups.forEach((group, i) => {
   const chunkLines = group.map(c => `- ${path.join(diffDir, c)}`).join('\n');
+  const selectedChunks = group.map(c => ({ path: c, files: chunkFiles.get(c) || [], lines: (manifest.chunks.find(x => x.path === c) || {}).lines || 0 }));
   const sources = new Set();
   group.forEach(c => (chunkFiles.get(c) || []).forEach(f => sources.add(f)));
   const sourceLines = [...sources].map(p => `- ${path.join(projectRoot, p)}`).join('\n') || '（无）';
@@ -55,6 +58,7 @@ groups.forEach((group, i) => {
     .replace('{{CHUNKS}}', chunkLines)
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{CHECKLIST}}', manifest.checklistPath ? `- ${manifest.checklistPath}` : '（无适用清单与规则）')
+    .replace('{{READ_BATCHES}}', buildReadBatches({ chunks: selectedChunks, checklistPath: manifest.checklistPath, diffDir, projectRoot }))
     .replace('{{LEVEL_RULE}}', manifest.levelRule || '')
     .replace('{{FOCUS}}', focusText)
     .replace('{{LESSONS}}', manifest.lessonsText || '（无惯例缓存）')

@@ -7,94 +7,30 @@ disable-model-invocation: true
 
 ## 流程
 
-1. **准备**：`node <skill根>/scripts/repo_prep.js "<base候选>" [target] [--focus "特殊要求"]`
-   - 参数：base 传 `WORKTREE`（本次修改/未提交）或 ref/版本号/多候选逗号分隔；target 省略默认 HEAD
-   - 输出：`divide`（true 多块 / false 单块）、`uid`、`summary`（变更范围摘要）；单块另有 `agentPrompt`（完整任务文本），多块另有 `chunkMap`（块名→源文件名）
-   - 约束：直接以脚本 stdout 为准，不再用 ls/Read 复核产物；退出码非 0 时停止后续步骤，将脚本错误原样告知用户，不带着空/旧 uid 继续
-2. **分支**：`divide:false` → 直接跳步骤 4（用步骤 1 的 `agentPrompt` 内容）；`divide:true` → 基于 `chunkMap` 按契约链预分组（同一问题的文件归同组、同一判定依据不拆散）。
+1. **准备**：`node <skill根>/scripts/repo_prep.js "<base候选>" [target] [--focus "特殊要求"] [--change "<id>"] [--new]`
+   - base：`WORKTREE` 或 ref/版本号/多候选；target 默认 HEAD。`--change` 优先于分支推导，`--new` 强制新建（重名加序号）
+   - 输出：`divide`、`uid`、`summary`、`baseRef`/`targetRef`；单块 `agentPromptFile`，多块 `chunkMap`（含 `lines`）；`warnings` 可选
+   - 直接以 stdout 为准：非 0 退出则原样报错并停止；不复核产物、不另跑 git log/ls。`warnings` 在步骤 6 简介末尾一句补充
+2. **分支**：`divide:false` → 跳步骤 4（用 `agentPromptFile`）；`divide:true` → 按契约链预分组（同一问题的文件同组、同一判定依据不拆散），参考 `chunkMap[].lines` 均衡负载
 3. **生成 prompt**：`node <skill根>/scripts/build_subagent_prompt.js <uid> "<分组字符串>"`
-   - 参数：分组字符串——逗号分隔组内 chunk、空格分隔不同组，如 `"fuxi-auth-core.diff,fuxi-auth-common.diff fuxi-auth-admin.diff fuxi-auth-sync__1.diff,fuxi-auth-sync__2.diff"`；chunk 名取自 `chunkMap`
-   - 输出：`agentPromptFiles[]`（每组一份 prompt 文件路径）
-4. **派发**：用 Agent 工具，一次并行派发 N 个 subagent 任务：
-   - 单块：1 个 subagent，prompt 直接传步骤 1 的 `agentPrompt` 内容（不要包一层 Read）
-   - 多块：N 个 subagent，每个 subagent 都要读取对应 f{k}.md 并严格遵守（f{k} 即步骤 3 的 `agentPromptFiles` 第 k 项）
-5. **写回台账（静默）**：收到子代理发现后，用一次 Bash 把本轮发现写回 `.aicoder/code-review/issues.md`：
-   `node <skill根>/scripts/review_state.js write <uid> - <<'EOF' … EOF`
-   - `<uid>` 取步骤 1 的 `uid`；delta 走 stdin（heredoc 单次工具调用，不另起 Write）
-   - delta 为紧凑 JSON：`{"new":[{"level":"🟡","title":"<一句话>","path":"<相对路径>"}],"verdicts":[{"id":"R1-1","status":"fixed"}],"lessons":["<新归纳的项目惯例一句话>"]}`
-   - `lessons` 可选：子代理返回里有「惯例增量」时，逐条填入（脚本自动去重并追加到 `lessons.md` 的项目惯例缓存段）
-   - `topic`/`branch` 由脚本从 git 与 manifest 自行推导，**不要传**（避免主题随用户措辞漂移）；`base`/`round` 可省略，脚本自动取基线并续轮
-   - `new` 为本轮发现（四选级别 🔴🟡🟢💡），`verdicts` 仅在用户表态/复核时传；无发现也可写回（空 `new` 用于推进轮次）
-   - 主会话**不读** `issues.md` 正文——合并、状态迁移、存根压缩、老化、防并行覆盖全由脚本内部完成
-   - **本步全程静默**：除工具调用外不输出任何文字，stdout 回执只看不输出；写回失败也静默继续到步骤 6
-6. **报告（最后一步）**：写回完成后，基于子代理返回的发现，严格按文末「输出规格」合并、转换并在主会话内生成、正文输出完整报告；变更范围取步骤 1 的 `summary`、整体评价取子代理的「整体评价」，汇总表由主会话基于全部发现统一生成。不得只给结论或链接。**报告以「问题汇总表」为最后一行，之后不输出任何内容**；此步不再发起任何工具调用，报告即最终回复。
+   - 分组字符串：逗号分隔组内 chunk、空格分隔组；chunk 名取自 `chunkMap`
+   - 输出：`agentPromptFiles[]`（每组一份文件路径）
+4. **派发**：用 Agent 工具一次并行派发 N 个 subagent：单块 1 个（同一 REPL 调用内 Read `agentPromptFile`，原样作为 prompt 传入）；多块 N 个（各 Read 对应 `f{k}.md`，k 对应 `agentPromptFiles`）
+5. **写回台账（静默）**：用一次 Bash：`node <skill根>/scripts/review_state.js write <uid> - [--change "<id>"] <<'EOF' … EOF`
+   - `write` / `verify` 可追加 `--change` 明确归属；delta 带 verdict ID（`R<轮>-<序号>`）时脚本自动按 ID 归属并提交，无需人工补录
+   - `<uid>` 取步骤 1；delta 走 heredoc 单次 stdin，为紧凑 JSON：`{"new":[{"level":"🟡","title":"<一句话>","path":"<相对路径>"}],"verdicts":[{"id":"R1-1","status":"resolved"}],"lessons":["<惯例一句话>"]}`
+   - `new` 按 🔴→🟡→🟢→💡、同级保持合并顺序；`verdicts.status` 取 `resolved`（已修复待复核）/`closed`（复核通过）/`reopen`（复核失败回归）/`decided`（带 `reason`）/`invalid`/`still`；`lessons` 可选
+   - 用户显式要求修复/复核时走相同写回流程；复核通过或失败用下方 `verify` 入口，skill 本身不主动复核
+   - 主会话**不读不改** `.aicoder/code-review/`，不自行算轮次/去重/合并（唯一写者是脚本）
+   - 回执只看不输出：`committed` → 取 `ledgerSummary` 与 `newItems`，按报告规格在「说明简介」末尾追加统计行（其他字段不输出）；`pendingRetry` → 表后追加 `台账未写入：<error>`；脚本非 0 → 追加 `台账未写入：<错误>`
+   - `pendingConfirm` 是唯一例外：**表后空一行，原样输出回执 `notice` 文本（行数以回执为准）；禁止改写、禁止展示 draftId 等内部字段**
+   - **完成判定**：只有回执 `status=committed` 才算写回完成；`pendingConfirm` 不是完成，禁止输出「已标记 / 已修复 / 已关闭」
+6. **报告（最后一步）**：先 Read `<skill根>/assets/report-format.md`，再按其中排列编号、字段转换与模板在主会话内生成完整报告；范围取 `summary`，整体评价取子代理，汇总表统一生成。读完规格后不再发起工具调用。默认「问题汇总表」为最后一行；仅步骤 5 指定情况在表后空一行追加对应内容，此后不再输出任何内容
 
-## 输出规格（步骤 6 使用）
+## 台账补录（仅用户回复待确认提示时）
 
-### 多块合并协议（仅 N>1）
-
-仅多块执行本节，单块跳过；合并与输出在**同一次 LLM 调用内完成**（不发起额外 tool 调用，零新增轮次）。字段转换见下节。
-
-- 收集各子代理的问题块，同文件同语义去重、同根因合并并保留全部位置及「争议：」行
-- 问题按级别聚合、全局连续重编号（跨块不重置）
-- 结论统一按「判定与结论」判定
-- 按「报告格式」模板输出完整报告
-
-### 发现→报告的字段转换（单块与多块均适用）
-
-子代理返回格式与报告格式不同，逐条转换后再按级别分节。
-
-- 子代理的 `### [级别] 标题` → 去掉 `[级别]`、按全局连续编号改写为 `### N. 标题`；级别决定归入哪个 `##` 分节
-- 子代理的 `影响：` → 去掉标签，正文直接作为影响说明
-- 子代理的 `修复：` + 代码块 → 标题改为 `修复方案：` + 代码块
-- 子代理的 `争议：` → 汇总到「说明简介」下的「需先讨论：」一行（多条合并为一句；无争议不输出该行）
-- 子代理"无问题的级别不输出"；报告四个分节固定出现，某级别无问题就在该 `##` 分节下写「无」
-
-### 报告格式
-
-主会话专用：基于子代理发现生成最终报告。
-
-````markdown
-# 说明简介
-<变更范围与整体评价>
-需先讨论：<汇总各「争议」项的一句话；无争议时不输出此段>
-
-# 问题列表
-## 🔴 阻塞
-### 1. 问题名称
-```起始行:结束行:路径
-<逐字源码>
-```
-<影响说明>
-修复方案：
-```语言
-<修复代码>
-```
-### 2. 问题名称
-## 🟡 严重
-无
-## 🟢 一般
-### 3. 问题名称
-## 💡 建议
-无
-
-# 结论汇总
-评审结论：<必须修改 / 建议修改 / 需先讨论 / 通过>
-
-问题汇总表：
-
-| 编号 | 级别 | 文件 | 问题 |
-| --- | --- | --- | --- |
-| 1 | 🟢 | `示例.vue` | 示例问题 |
-````
-
-硬性规则：
-- 编号全局连续，跨级别不重置
-- 源码代码块逐字保留子代理返回的锚点格式（`起始行:结束行:路径` 与三个反引号同行，路径为相对项目根），不得改写或压成行内反引号——IDE 跳转依赖此格式
-- 问题汇总表必须含「文件」列，取该问题定位代码块路径的最后一段文件名（如 `UserTokenServiceImpl.java`），用反引号包裹
-- **表格必须独立成块**：「问题汇总表：」单独一行，空一行后再写表格（每行以 `|` 开头，否则渲染器不识别为表格）
-
-### 判定与结论
-
-判定：级别沿用子代理判定，主会话不重新定级
-结论：任一 🔴 → 必须修改；否则存在「争议」项 → 需先讨论；仅 🟡🟢💡 → 建议修改；无问题 → 通过
+- 「接续 <id>」/「新建 <id>」：`node <skill根>/scripts/review_state.js commit-draft <draftId> --change <id>`（id 已存在则接续，不存在则新建）
+- 「忽略」：`node <skill根>/scripts/review_state.js drop-draft <draftId>`
+- 「复核 <findingId> 通过」：`node <skill根>/scripts/review_state.js verify <uid> <findingId> --result pass [--note "说明"]`
+- 「复核 <findingId> 不通过」：`node <skill根>/scripts/review_state.js verify <uid> <findingId> --result fail [--note "说明"]`
+- `<draftId>` 取步骤 5 回执；成功后只回一句确认（如「已补录到 <changeId> 第 N 轮」/「已忽略」/「复核通过，已关闭」），不重出报告、不发起其他调用

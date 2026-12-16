@@ -17,6 +17,8 @@
  *
  * 工具映射：Bash/PowerShell → Shell scope；Write → File.Write + 顶层 Write；
  *   Edit → File.Write + 顶层 Edit；Read → File.Read（matcher 暂未启用 Read）。
+ *   REPL（PTC 代码模式）→ 项目/用户 mode=allow-all 时直接放行（用户 ! 锁定规则除外）；
+ *   否则解析 code 中的内置工具调用，递归逐项判定，动态代码/未知工具/Agent/嵌套 REPL 一律 ask。
  *
  * 优先级：用户 ! 锁定 > 项目规则 > 用户普通规则 > mode > 兜底(ask)。
  *   同层 deny > ask > allow；! 仅用户级生效，跨层锁定（!deny/!ask/!allow）。
@@ -35,6 +37,7 @@
 import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 // 参数：--replay <json行|文件>（重放）；可选 <configPath> 覆盖用户配置（测试用）。
 // hook 正常调用时不传任何参数，走默认用户配置。
@@ -368,11 +371,15 @@ if (REPLAY) {
 const toolName = REPLAY ? (replayLog.tool_name || 'Bash') : (input?.tool_name || 'Bash');
 const isShellTool = /^(Bash|PowerShell)$/.test(toolName);
 const isFileTool = /^(Write|Edit|Read)$/.test(toolName);
+const isCodeTool = toolName === 'REPL';
 
 const command = REPLAY
   ? (replayLog.tool_input?.command ?? '')
   : (input?.tool_input?.command ?? input?.command ?? '');
-const rawCmd = typeof command === 'string' ? command.trim() : '';
+const codeInput = REPLAY
+  ? (replayLog.tool_input?.code ?? '')
+  : (input?.tool_input?.code ?? input?.code ?? '');
+const rawCmd = isCodeTool ? String(codeInput || '').trim() : (typeof command === 'string' ? command.trim() : '');
 const filePath = (REPLAY ? replayLog.tool_input?.file_path : input?.tool_input?.file_path) ?? '';
 
 // user / project layer：重放时完全来自日志快照，不读当前 permission.json
@@ -446,6 +453,13 @@ const REASON = {
   ALLOW_MODE_PROJECT: 'ALLOW_MODE_PROJECT',
   ALLOW_MODE_NOASK: 'ALLOW_MODE_NOASK',
   ALLOW_WHITELIST: 'ALLOW_WHITELIST',
+  ASK_CODE_DYNAMIC: 'ASK_CODE_DYNAMIC',
+  ASK_CODE_UNKNOWN: 'ASK_CODE_UNKNOWN',
+  ASK_CODE_TOOL: 'ASK_CODE_TOOL',
+  ASK_CODE_NESTED: 'ASK_CODE_NESTED',
+  DENY_CODE_NESTED: 'DENY_CODE_NESTED',
+  ALLOW_CODE_CALLS: 'ALLOW_CODE_CALLS',
+  ALLOW_CODE_NOCALL: 'ALLOW_CODE_NOCALL',
   ALLOW_FILE_RULE: 'ALLOW_FILE_RULE',
   DENY_FILE_RULE: 'DENY_FILE_RULE',
   DENY_FILE_LOCKED: 'DENY_FILE_LOCKED',
@@ -466,7 +480,7 @@ function decision(level, reasonCode, reasonText) {
         v: 2,
         ts: new Date().toISOString(),
         tool_name: toolName,
-        tool_input: isFileTool ? { file_path: filePath } : { command: rawCmd },
+        tool_input: isCodeTool ? { code: truncate(rawCmd, 500) } : (isFileTool ? { file_path: filePath } : { command: rawCmd }),
         decision: level,
         reason: reasonCode,
         reason_text: fullReason,
@@ -696,6 +710,8 @@ if (REPLAY) {
   cmd = String(replayLog.script ?? rawCmd).trim();
 } else if (isFileTool) {
   cmd = filePath; // 文件工具不走命令预处理，cmd 仅用于人读日志占位
+} else if (isCodeTool) {
+  cmd = rawCmd; // REPL 代码不做 Shell 预处理
 } else {
   cmd = unwrapShell(rawCmd);
   cmd = resolveVars(cmd);
@@ -771,6 +787,148 @@ if (isFileTool) {
   if (res && res.rule) trackHitEx(res.layer, res.scope, res.kind, res.rule);
   decision(res ? res.level : 'ask', res ? res.reason : REASON.ASK_UNKNOWN,
     res ? res.text : '⚠️ 文件待确认：' + truncate(target, 120));
+  process.exit(0);
+}
+
+// ---- REPL 代码模式分支（PTC）----
+// mode=allow-all 直接放行 REPL 全部代码（含 Agent/动态代码；用户 ! Shell 锁定规则不作用于 REPL 代码）；
+// 否则静态解析 code，逐项递归判定。
+// 动态代码、无法静态提取的工具调用、Agent/嵌套 REPL 一律 ask。
+if (isCodeTool) {
+  const code = String(rawCmd || '');
+  const askNow = (reason, text) => { decision('ask', reason, text); process.exit(0); };
+
+  const modeAllows = userLayer.mode === 'allow-all' || (projC && projC.mode === 'allow-all');
+  if (modeAllows) {
+    decision('allow', REASON.ALLOW_MODE_PROJECT, '✅ allow-all（REPL）');
+    process.exit(0);
+  }
+
+  if (!code) askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 代码为空，需确认');
+
+  const DYNAMIC_RE = /\b(eval|Function|require|import|fetch|exec|spawn|fork)\s*\(|child_process|process\.(env|exit|argv)|new\s+Function/;
+  if (DYNAMIC_RE.test(code))
+    askNow(REASON.ASK_CODE_DYNAMIC, '⚠️ REPL 代码含动态执行、外部进程或不可静态判定结构，需确认：' + truncate(code, 160));
+
+  // 常量串联：const promptFile = "..." 后 file_path: promptFile 可静态取值；变量被再次赋值则仍 ask
+  const constValues = new Map();
+  const declRanges = [];
+  const assignRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(["'])((?:\\.|(?!\2)[^\\])*)\2/g;
+  let am;
+  while ((am = assignRe.exec(code))) {
+    constValues.set(am[1], am[3].replace(/\\(["'`\\])/g, '$1'));
+    declRanges.push([am.index, am.index + am[0].length]);
+  }
+  function isSafeConst(name) {
+    const re = new RegExp('\\b' + name + '\\s*=\\s*', 'g');
+    let mm;
+    while ((mm = re.exec(code))) {
+      if (!declRanges.some(([s, e]) => mm.index >= s && mm.index < e)) return false;
+    }
+    return true;
+  }
+
+  const TOOL_RE = /\b(Bash|PowerShell|Read|Write|Edit|Agent|REPL|Glob|Grep)\b/g;
+  const mentions = (code.match(TOOL_RE) || []).length;
+  const callRe = /\b(Bash|PowerShell|Read|Write|Edit|Agent|REPL|Glob|Grep)\s*\(\s*\{/g;
+
+  function literalField(objText, key) {
+    const km = objText.match(new RegExp('\\b' + key + '\\s*:\\s*'));
+    if (!km) return null;
+    const rest = objText.slice(km.index + km[0].length);
+    for (const p of [/^"((?:\\.|[^"\\])*)"/, /^'((?:\\.|[^'\\])*)'/]) {
+      const vm = rest.match(p);
+      if (vm) return vm[1].replace(/\\(["'`\\])/g, '$1');
+    }
+    // 模板字符串：只解析由已知常量构成的 ${name}，其余保持保守
+    const tpl = rest.match(/^`((?:\\.|[^`\\])*)`/);
+    if (tpl) {
+      try {
+        let value = tpl[1].replace(/\$\{([A-Za-z_$][\w$]*)\}/g, (_, name) => {
+          if (!constValues.has(name) || !isSafeConst(name)) throw new Error('unresolved');
+          return constValues.get(name);
+        });
+        if (!/\$\{/.test(value)) return value.replace(/\\(["'`\\])/g, '$1');
+      } catch (_) { /* 未解析的插值交给调用方 ask */ }
+      return null;
+    }
+    const id = rest.match(/^[A-Za-z_$][\w$]*/);
+    if (id && constValues.has(id[0]) && isSafeConst(id[0])) return constValues.get(id[0]);
+    return null;
+  }
+
+  const calls = [];
+  let m;
+  while ((m = callRe.exec(code))) {
+    const name = m[1];
+    // Read 在全局 allow 列表里：路径是否静态都直接放行，不递归判定
+    if (name === 'Read') {
+      calls.push({ name, tool_name: 'Read', skip: true });
+      continue;
+    }
+    const braceStart = m.index + m[0].length - 1;
+    const braceEnd = matchBalanced(code, braceStart, '{', '}');
+    if (braceEnd < 0) askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 工具调用参数无法解析，需确认：' + name);
+    const objText = code.slice(braceStart + 1, braceEnd);
+
+    if (name === 'Bash' || name === 'PowerShell') {
+      const commandValue = literalField(objText, 'command');
+      if (!commandValue) askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 的 ' + name + ' 调用缺少静态 command，需确认');
+      calls.push({ name, tool_name: name === 'PowerShell' ? 'PowerShell' : 'Bash', tool_input: { command: commandValue } });
+    } else if (name === 'Write' || name === 'Edit') {
+      const pathValue = literalField(objText, 'file_path');
+      if (!pathValue) askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 的 ' + name + ' 调用缺少静态 file_path，需确认');
+      calls.push({ name, tool_name: name, tool_input: { file_path: pathValue } });
+    } else {
+      askNow(REASON.ASK_CODE_TOOL, '⚠️ REPL 调用了需确认的工具：' + name);
+    }
+  }
+  if (mentions > calls.length)
+    askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 代码含无法静态判定的工具引用，需确认');
+
+  if (!calls.length) {
+    decision('allow', REASON.ALLOW_CODE_NOCALL, '✅ REPL 代码无内置工具调用');
+    process.exit(0);
+  }
+
+  const results = [];
+  for (const call of calls) {
+    if (call.skip) {
+      results.push({ name: call.name, level: 'allow', reason: '✅ Read 全局放行' });
+      continue;
+    }
+    let outText;
+    try {
+      outText = execFileSync(process.execPath, [resolve(process.argv[1]), ...(userConfigPath ? [userConfigPath] : [])], {
+        input: JSON.stringify({ tool_name: call.tool_name, tool_input: call.tool_input }),
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+    } catch (_) {
+      askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 内工具决策失败，需确认：' + call.name);
+    }
+    let childOut;
+    try { childOut = JSON.parse(outText || '{}'); } catch (_) {
+      askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 内工具决策无法解析，需确认：' + call.name);
+    }
+    const h = childOut && childOut.hookSpecificOutput;
+    const level = h && h.permissionDecision;
+    if (!['allow', 'deny', 'ask'].includes(level))
+      askNow(REASON.ASK_CODE_UNKNOWN, '⚠️ REPL 内工具决策无效，需确认：' + call.name);
+    results.push({ name: call.name, level, reason: h.permissionDecisionReason || '' });
+  }
+
+  const denied = results.find(r => r.level === 'deny');
+  if (denied) {
+    decision('deny', REASON.DENY_CODE_NESTED, '⛔ REPL 内工具被拒绝：' + denied.name + '（' + truncate(denied.reason, 120) + '）');
+    process.exit(0);
+  }
+  const asked = results.find(r => r.level === 'ask');
+  if (asked) {
+    decision('ask', REASON.ASK_CODE_NESTED, '⚠️ REPL 内工具待确认：' + asked.name + '（' + truncate(asked.reason, 120) + '）');
+    process.exit(0);
+  }
+  decision('allow', REASON.ALLOW_CODE_CALLS, '✅ REPL 内 ' + results.length + ' 项工具调用均放行');
   process.exit(0);
 }
 

@@ -2,25 +2,35 @@
 'use strict';
 
 // 审查准备：验证 base/target 候选 ref + 变更统计 + diff 落盘（整份或分块），输出极简清单到 stdout。
-// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选] [--focus "特殊要求"]
+// 用法: node repo_prep.js "<base候选,逗号分隔|WORKTREE>" [target候选] [--focus "特殊要求"] [--change "<id>"] [--new]
 // base 传 WORKTREE 表示审查工作区（相对 HEAD，含未提交修改与未跟踪文件）；否则为 ref 对比。
 // target 省略默认 HEAD；--focus 可独立出现（有 focus 无 target 时自动用 HEAD）。
-// stdout 极简：单块给 divide:false + agentPrompt（完整 prompt 内容，直接传 Agent）；多块给 divide:true + chunkMap（块名→源文件名，供 LLM 预分组）。
+// stdout 极简：单块给 divide:false + agentPromptFile（prompt 文件路径，主会话 Read 后传 Agent）；多块给 divide:true + chunkMap（块名→源文件名，供 LLM 预分组）。
 // 完整清单落盘 manifest.json（仅脚本读，LLM 不读）。
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const store = require('./review_store');
+const { buildReadBatches } = require('./read_batches');
 
 const args = process.argv.slice(2);
-// 解析 --focus（可独立出现，不占 target 位）
+// 解析选项（可独立出现，不占 target 位）
 let focusArg = '';
-const focusIdx = args.findIndex(a => a === '--focus');
-if (focusIdx >= 0) {
-  focusArg = args[focusIdx + 1] || '';
-  args.splice(focusIdx, 2);
-}
+let changeArg = '';
+let forceNew = false;
+const takeOpt = (name, hasValue) => {
+  const i = args.findIndex(a => a === name);
+  if (i < 0) return;
+  if (!hasValue) { args.splice(i, 1); return; }
+  const v = args[i + 1] || '';
+  args.splice(i, 2);
+  return v;
+};
+focusArg = takeOpt('--focus', true) || '';
+changeArg = takeOpt('--change', true) || '';
+if (args.includes('--new')) { args.splice(args.indexOf('--new'), 1); forceNew = true; }
 const [baseArg, targetArg] = args;
 
 const THRESHOLD = 1500;
@@ -44,7 +54,7 @@ function git(args, quiet) {
   }).trim();
 }
 function gitTry(args) {
-  try { return git(args); } catch (_) { return ''; }
+  try { return git(args, true); } catch (_) { return ''; }
 }
 function commitOf(ref) {
   try { return git(['rev-parse', '--verify', `${ref}^{commit}`], true); }
@@ -225,50 +235,7 @@ const LEVEL_RULES = {
 };
 levelRule = LEVEL_RULES[reviewLevel];
 
-// 2.5 惯例层：从 lessons.md 摘两段（项目惯例缓存 + 用户决策口径）注入子代理 prompt。
-// 这是规律级事实/口径缓存，跨变更有效；子代理直接复用、跳过存量文件的惯例归纳式重读。
-// 犯错模式不注入——它只在写回时计数、晋升后经 rules 生效（P3）。
-// 历史项（issues.md）默认不注入；仅 P2 显式复核时由复核流程注入。
-function lessonsExcerpt() {
-  const p = path.join(projectRoot, '.aicoder', 'code-review', 'lessons.md');
-  if (!fs.existsSync(p)) return '';
-  const blocks = fs.readFileSync(p, 'utf8').split(/^## /m).slice(1);
-  const section = (name) => {
-    const b = blocks.find(x => x.startsWith(name));
-    return b ? '## ' + b.trim() : '';
-  };
-  return [section('项目惯例缓存'), section('用户决策口径')].filter(Boolean).join('\n\n');
-}
-const lessonsText = lessonsExcerpt();
-
-// 2.6 历史项层：从 issues.md 当前活跃条目摘「未决 + 决策不改」两类注入子代理 prompt。
-// 目的：避免同文件同语义问题重复报。决策不改兜住未提炼成 lessons 口径的个案；
-// 已修复/已失效不注入——前者属回归检测（P2 显式复核），后者代码已删是噪音。
-function issuesExcerpt() {
-  const p = path.join(projectRoot, '.aicoder', 'code-review', 'issues.md');
-  if (!fs.existsSync(p)) return '';
-  const txt = fs.readFileSync(p, 'utf8');
-  // 主键推导与 review_state.js 同规则
-  const hBranch = gitTry(['symbolic-ref', '--short', 'HEAD']) || baseRef || gitTry(['rev-parse', '--short', 'HEAD']) || 'HEAD';
-  const hTopic = hBranch.replace(/^(feature|release|bugfix|hotfix|feat|fix|user)\//i, '');
-  const active = txt.split(/^## /m).slice(1).map(b => '## ' + b).find(b => {
-    if (b.includes('全终态')) return false;
-    const t = (b.match(/^## \S+ · ([^·]+?) ·/) || [])[1] || '';
-    const br = (b.match(/分支\s+(\S+)/) || [])[1] || '';
-    return t.trim() === hTopic && (!br || br === hBranch);
-  });
-  if (!active) return '';
-  const picked = [];
-  for (const line of active.split(/\r?\n/)) {
-    const m = line.match(/^-\s+(R\d+-\d+)\s+(🔴|🟡|🟢|💡)\s+(.+?)\s*\|\s*(.+)$/);
-    if (!m) continue;
-    const [, id, level, desc, status] = m;
-    if (/^未决/.test(status)) picked.push(`- ${id} ${level} ${desc} | 未决`);
-    else if (/^决策不改/.test(status)) picked.push(`- ${id} ${level} ${desc} | 决策不改（已表态不修，勿重复报）`);
-  }
-  return picked.join('\n');
-}
-const issuesText = issuesExcerpt();
+// 2.5/2.6 多轮上下文（历史项+惯例）在 exts 计算后由 review_store 生成
 
 
 // 3. 落盘：≤阈值整份，>阈值按模块分块；超时长块按文件二次切分
@@ -314,6 +281,26 @@ const focusText = (focusArg || '').trim() || '（无特殊要求，按默认审�
 
 // 按扩展名选语言清单，按开关加 ai/security；再读两级用户规则
 const exts = new Set(files.map(f => path.extname(f.path).toLowerCase()));
+
+// 2.5/2.6 多轮上下文：恢复草稿 + 解析 changeId + 按相关性/预算生成注入片段
+const recoveryWarnings = store.recoverDrafts(projectRoot);
+const legacyFiles = ['issues.md', 'lessons.md', 'review.md'].filter(f => fs.existsSync(path.join(projectRoot, '.aicoder', 'code-review', f)));
+if (legacyFiles.length) recoveryWarnings.push('检测到旧版台账（未读取）：' + legacyFiles.join(', '));
+const currentBranch = gitTry(['symbolic-ref', '--short', 'HEAD']);
+const baseCommitSha = worktree ? gitTry(['rev-parse', 'HEAD']) : base;
+const changedFileList = files.map(f => f.path);
+const changeResolution = store.resolveChange({
+  projectRoot, explicitChange: changeArg, forceNew,
+  branch: currentBranch, baseRef, baseSha: baseCommitSha, changedFiles: changedFileList,
+});
+const resolvedChange = changeResolution.status === 'resolved'
+  ? store.readChange(projectRoot, changeResolution.changeId)
+  : null;
+const extsArr = [...exts];
+const lessonsText = store.buildLessonsExcerpt(projectRoot, { changedFiles: changedFileList, exts: extsArr });
+const issuesText = changeResolution.status === 'resolved'
+  ? store.buildFindingsExcerpt(resolvedChange, changedFileList)
+  : '';
 const checklistFiles = [];
 if (exts.has('.vue')) checklistFiles.push('vue-checklist.md');
 if (exts.has('.js') || exts.has('.ts') || exts.has('.jsx') || exts.has('.tsx')) checklistFiles.push('js-ts-checklist.md');
@@ -346,6 +333,7 @@ fs.writeFileSync(checklistPath, (body.trim() ? header + body : '（无适用清�
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
   diffDir, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
+  branch: currentBranch, baseSha: baseCommitSha, changeResolution, recoveryWarnings,
   lessonsText, issuesText,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
@@ -355,21 +343,26 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 const added = files.reduce((a, f) => a + (f.added || 0), 0);
 const deleted = files.reduce((a, f) => a + (f.deleted || 0), 0);
 const summary = `${files.length} 文件 / +${added}−${deleted}` + (commits ? ` / ${commits} 提交` : '');
-const brief = { divide: chunks.length > 1, uid, summary };
+const brief = { divide: chunks.length > 1, uid, summary, baseRef, targetRef };
+if (recoveryWarnings.length) brief.warnings = recoveryWarnings;
 if (chunks.length <= 1) {
-  // 单块：直接拼好 prompt 放进 stdout（内容，不是路径），子代理首轮即可读源码、无需先读任务包
+  // 单块：与多块一致，prompt 落盘，stdout 只给文件路径，避免长单行被 REPL/Read 截断
   const c = chunks[0];
   const sourceLines = c.files.map((p) => `- ${path.join(projectRoot, p)}`).join('\n') || '（无）';
-  brief.agentPrompt = template
+  const prompt = template
     .replace('{{CHUNKS}}', `- ${path.join(diffDir, c.path)}`)
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{CHECKLIST}}', `- ${checklistPath}`)
+    .replace('{{READ_BATCHES}}', buildReadBatches({ chunks: [c], checklistPath, diffDir, projectRoot }))
     .replace('{{LEVEL_RULE}}', levelRule)
     .replace('{{FOCUS}}', focusText)
     .replace('{{LESSONS}}', lessonsText || '（无惯例缓存）')
     .replace('{{ISSUES}}', issuesText || '（无历史未决/决策项）');
+  const promptPath = path.join(outRoot, 'prompt.md');
+  fs.writeFileSync(promptPath, prompt);
+  brief.agentPromptFile = promptPath;
 } else {
-  // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号
-  brief.chunkMap = chunks.map(c => [c.path, c.files.map(f => f.split('/').pop())]);
+  // 多块：给 LLM 块名/行数/源文件名（供预分组与负载均衡），不含完整路径/行号
+  brief.chunkMap = chunks.map(c => ({ chunk: c.path, lines: c.lines, files: c.files.map(f => f.split('/').pop()) }));
 }
 process.stdout.write(JSON.stringify(brief) + '\n');
