@@ -225,6 +225,51 @@ const LEVEL_RULES = {
 };
 levelRule = LEVEL_RULES[reviewLevel];
 
+// 2.5 惯例层：从 lessons.md 摘两段（项目惯例缓存 + 用户决策口径）注入子代理 prompt。
+// 这是规律级事实/口径缓存，跨变更有效；子代理直接复用、跳过存量文件的惯例归纳式重读。
+// 犯错模式不注入——它只在写回时计数、晋升后经 rules 生效（P3）。
+// 历史项（issues.md）默认不注入；仅 P2 显式复核时由复核流程注入。
+function lessonsExcerpt() {
+  const p = path.join(projectRoot, '.aicoder', 'code-review', 'lessons.md');
+  if (!fs.existsSync(p)) return '';
+  const blocks = fs.readFileSync(p, 'utf8').split(/^## /m).slice(1);
+  const section = (name) => {
+    const b = blocks.find(x => x.startsWith(name));
+    return b ? '## ' + b.trim() : '';
+  };
+  return [section('项目惯例缓存'), section('用户决策口径')].filter(Boolean).join('\n\n');
+}
+const lessonsText = lessonsExcerpt();
+
+// 2.6 历史项层：从 issues.md 当前活跃条目摘「未决 + 决策不改」两类注入子代理 prompt。
+// 目的：避免同文件同语义问题重复报。决策不改兜住未提炼成 lessons 口径的个案；
+// 已修复/已失效不注入——前者属回归检测（P2 显式复核），后者代码已删是噪音。
+function issuesExcerpt() {
+  const p = path.join(projectRoot, '.aicoder', 'code-review', 'issues.md');
+  if (!fs.existsSync(p)) return '';
+  const txt = fs.readFileSync(p, 'utf8');
+  // 主键推导与 review_state.js 同规则
+  const hBranch = gitTry(['symbolic-ref', '--short', 'HEAD']) || baseRef || gitTry(['rev-parse', '--short', 'HEAD']) || 'HEAD';
+  const hTopic = hBranch.replace(/^(feature|release|bugfix|hotfix|feat|fix|user)\//i, '');
+  const active = txt.split(/^## /m).slice(1).map(b => '## ' + b).find(b => {
+    if (b.includes('全终态')) return false;
+    const t = (b.match(/^## \S+ · ([^·]+?) ·/) || [])[1] || '';
+    const br = (b.match(/分支\s+(\S+)/) || [])[1] || '';
+    return t.trim() === hTopic && (!br || br === hBranch);
+  });
+  if (!active) return '';
+  const picked = [];
+  for (const line of active.split(/\r?\n/)) {
+    const m = line.match(/^-\s+(R\d+-\d+)\s+(🔴|🟡|🟢|💡)\s+(.+?)\s*\|\s*(.+)$/);
+    if (!m) continue;
+    const [, id, level, desc, status] = m;
+    if (/^未决/.test(status)) picked.push(`- ${id} ${level} ${desc} | 未决`);
+    else if (/^决策不改/.test(status)) picked.push(`- ${id} ${level} ${desc} | 决策不改（已表态不修，勿重复报）`);
+  }
+  return picked.join('\n');
+}
+const issuesText = issuesExcerpt();
+
 
 // 3. 落盘：≤阈值整份，>阈值按模块分块；超时长块按文件二次切分
 const chunks = [];
@@ -301,6 +346,7 @@ fs.writeFileSync(checklistPath, (body.trim() ? header + body : '（无适用清�
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
   diffDir, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
+  lessonsText, issuesText,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -319,7 +365,9 @@ if (chunks.length <= 1) {
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{CHECKLIST}}', `- ${checklistPath}`)
     .replace('{{LEVEL_RULE}}', levelRule)
-    .replace('{{FOCUS}}', focusText);
+    .replace('{{FOCUS}}', focusText)
+    .replace('{{LESSONS}}', lessonsText || '（无惯例缓存）')
+    .replace('{{ISSUES}}', issuesText || '（无历史未决/决策项）');
 } else {
   // 多块：给 LLM 块名→源文件名映射（供预分组），不含完整路径/行号
   brief.chunkMap = chunks.map(c => [c.path, c.files.map(f => f.split('/').pop())]);

@@ -56,7 +56,9 @@ groups.forEach((group, i) => {
     .replace('{{SOURCES}}', sourceLines)
     .replace('{{CHECKLIST}}', manifest.checklistPath ? `- ${manifest.checklistPath}` : '（无适用清单与规则）')
     .replace('{{LEVEL_RULE}}', manifest.levelRule || '')
-    .replace('{{FOCUS}}', focusText);
+    .replace('{{FOCUS}}', focusText)
+    .replace('{{LESSONS}}', manifest.lessonsText || '（无惯例缓存）')
+    .replace('{{ISSUES}}', manifest.issuesText || '（无历史未决/决策项）');
   const fp = path.join(outDir, `f${i + 1}.md`);
   fs.writeFileSync(fp, prompt);
   agentPromptFiles.push(fp);
