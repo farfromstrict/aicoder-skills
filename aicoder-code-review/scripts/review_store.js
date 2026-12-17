@@ -1,6 +1,6 @@
 'use strict';
 
-// 多轮审查状态存储（唯一读写实现）：changes/<changeId>/review.js + lessons.json + drafts/<draftId>.json
+// 多轮审查状态存储（唯一读写实现）：changes/<changeId>/review.js + drafts/<draftId>.json
 // review.js = window.__REVIEW_STATE__ = {完整台账}; + 运行时 __REVIEW_VIEW__（稳定浏览器契约，引用 STATE）。
 const fs = require('fs');
 const path = require('path');
@@ -9,11 +9,7 @@ const SCHEMA_VERSION = 1;
 const DRAFT_TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_APPLIED_DRAFTS = 20;
 const MAX_INJECT_FINDINGS_CHARS = 2500;
-const MAX_INJECT_LESSONS_CHARS = 1500;
-const MAX_LESSON_STATEMENT_CHARS = 300;
-const MAX_LESSONS_TOTAL_CHARS = 12000;
 const DUP_THRESHOLD = 0.4;
-const LESSON_DUP_THRESHOLD = 0.7;
 const DEFAULT_BRANCHES = /^(main|master|dev|develop)$/i;
 const BRANCH_PREFIX = /^(feature|feat|fix|bugfix|hotfix|release|user|chore|refactor|test|docs)\//i;
 const RESERVED = new Set(['con', 'prn', 'aux', 'nul', 'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9', 'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9']);
@@ -21,13 +17,12 @@ const RESERVED = new Set(['con', 'prn', 'aux', 'nul', 'com1', 'com2', 'com3', 'c
 function reviewRoot(projectRoot) { return path.join(projectRoot, '.aicoder', 'code-review'); }
 function changesRoot(projectRoot) { return path.join(reviewRoot(projectRoot), 'changes'); }
 function draftsRoot(projectRoot) { return path.join(reviewRoot(projectRoot), 'drafts'); }
-function lessonsPath(projectRoot) { return path.join(reviewRoot(projectRoot), 'lessons.json'); }
 function changeDir(projectRoot, changeId) { return path.join(changesRoot(projectRoot), changeId); }
 function changeFile(projectRoot, changeId) { return path.join(changeDir(projectRoot, changeId), 'review.js'); }
 function draftFile(projectRoot, draftId) { return path.join(draftsRoot(projectRoot), draftId, 'draft.json'); }
 
 // 浏览器读取的稳定视图：引用 __REVIEW_STATE__，字段固定（status/label/round/reason）。
-// schema 变化时只改本模板的取值，entry.html 不动。
+// schema 变化时只改本模板的取值，index.html 不动。
 const STATE_PREFIX = 'window.__REVIEW_STATE__ = ';
 const VIEW_TEMPLATE = `(function () {
   var s = window.__REVIEW_STATE__;
@@ -472,117 +467,6 @@ function buildFindingsExcerpt(change, changedFiles, maxChars) {
   return lines.join('\n');
 }
 
-function readLessons(projectRoot) {
-  const data = readJson(lessonsPath(projectRoot), null);
-  if (!data || !Array.isArray(data.lessons)) return { schemaVersion: SCHEMA_VERSION, lessons: [] };
-  return data;
-}
-
-function extMatchesLanguage(exts, language) {
-  const l = String(language || '').toLowerCase();
-  if (!l) return true;
-  if (l === 'java') return exts.includes('.java');
-  if (l === 'vue') return exts.includes('.vue');
-  if (l === 'js' || l === 'ts' || l === 'javascript' || l === 'typescript') {
-    return ['.js', '.ts', '.jsx', '.tsx'].some(e => exts.includes(e));
-  }
-  if (l === 'sql') return exts.includes('.sql');
-  return true;
-}
-
-function globToRegExp(glob) {
-  const g = String(glob || '').replace(/\\/g, '/');
-  let re = '';
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*') {
-      if (g[i + 1] === '*') { re += '.*'; i++; } else re += '[^/]*';
-    } else if ('\\^$+?.()|[]{}'.includes(c)) re += '\\' + c;
-    else re += c;
-  }
-  return new RegExp('^' + re + '$');
-}
-function pathMatches(patterns, files) {
-  const regs = (patterns || []).map(globToRegExp);
-  if (!regs.length) return true;
-  return files.some(f => regs.some(r => r.test(normPath(f))));
-}
-
-function buildLessonsExcerpt(projectRoot, opts) {
-  const { changedFiles = [], exts = [], maxChars = MAX_INJECT_LESSONS_CHARS } = opts || {};
-  const data = readLessons(projectRoot);
-  const active = data.lessons.filter(l => l && l.status === 'active' && l.statement);
-  const relevant = active.filter(l => {
-    const scope = l.scope || {};
-    if (scope.language && !extMatchesLanguage(exts, scope.language)) return false;
-    if (Array.isArray(scope.paths) && scope.paths.length && !pathMatches(scope.paths, changedFiles)) return false;
-    return true;
-  }).sort((a, b) => (b.hits || 0) - (a.hits || 0) || String(b.lastUsedAt || '').localeCompare(String(a.lastUsedAt || '')));
-
-  const lines = [];
-  const picked = [];
-  let used = 0;
-  let omitted = 0;
-  for (const l of relevant) {
-    let line = '- ' + l.statement;
-    if (line.length > 400) line = line.slice(0, 400) + '…';
-    if (used + line.length + 1 > maxChars) { omitted++; continue; }
-    lines.push(line);
-    picked.push(l);
-    used += line.length + 1;
-  }
-  if (picked.length) {
-    try {
-      const now = nowIso();
-      for (const l of picked) { l.hits = (Number(l.hits) || 0) + 1; l.lastUsedAt = now; }
-      writeJsonAtomic(lessonsPath(projectRoot), { schemaVersion: SCHEMA_VERSION, lessons: data.lessons });
-    } catch (_) { /* 命中统计写失败不影响本轮审查 */ }
-  }
-  if (omitted) lines.push('- （另有 ' + omitted + ' 条惯例因注入预算未列出）');
-  return lines.join('\n');
-}
-
-function nextLessonId(lessons) {
-  let max = 0;
-  for (const l of lessons) {
-    const m = String(l.id || '').match(/^L-(\d+)$/);
-    if (m) max = Math.max(max, Number(m[1]));
-  }
-  return 'L-' + String(max + 1).padStart(4, '0');
-}
-
-function applyLessons(projectRoot, list, warnings) {
-  let added = 0;
-  if (!Array.isArray(list) || !list.length) return added;
-  const data = readLessons(projectRoot);
-  const lessons = data.lessons;
-  let total = lessons.reduce((n, l) => n + String(l.statement || '').length, 0);
-  const now = nowIso();
-  for (const raw of list) {
-    let statement = String(raw == null ? '' : raw).trim().replace(/^-\s*/, '').replace(/\r?\n/g, ' ').replace(/\|/g, '/');
-    if (!statement) continue;
-    if (statement.length > MAX_LESSON_STATEMENT_CHARS) statement = statement.slice(0, MAX_LESSON_STATEMENT_CHARS) + '…';
-    const dup = lessons.find(l => containment(l.statement, statement) >= LESSON_DUP_THRESHOLD);
-    if (dup) {
-      warnings.push('惯例已存在，跳过：' + statement.slice(0, 30));
-      continue;
-    }
-    if (total + statement.length > MAX_LESSONS_TOTAL_CHARS) {
-      warnings.push('lessons 超出体积预算，未写入：' + statement.slice(0, 30));
-      continue;
-    }
-    lessons.push({
-      id: nextLessonId(lessons), statement,
-      scope: { project: true }, status: 'active',
-      createdAt: now, lastUsedAt: now, hits: 0,
-    });
-    total += statement.length;
-    added++;
-  }
-  if (added) writeJsonAtomic(lessonsPath(projectRoot), { schemaVersion: SCHEMA_VERSION, lessons });
-  return added;
-}
-
 // 用 verdict ID 反查所属 change：修复/复核写回带 R<round>-<seq>，可据此自动归属，避免人工补录漏步
 function resolveDraftOwner(projectRoot, draft) {
   const ids = ((draft && draft.delta && draft.delta.verdicts) || [])
@@ -736,7 +620,7 @@ function commitDraft(projectRoot, draft, opts) {
   const already = Array.isArray(change.appliedDraftIds) && change.appliedDraftIds.includes(draft.draftId);
   if (already) {
     deleteDraft(projectRoot, draft.draftId);
-    return { status: 'committed', alreadyApplied: true, changeId, round: change.round, newCount: 0, reopened: 0, dupSkipped: 0, verdictsApplied: 0, lessonsAdded: 0, newItems: [], warnings, ledgerSummary: ledgerSummaryLine(change) };
+    return { status: 'committed', alreadyApplied: true, changeId, round: change.round, newCount: 0, reopened: 0, dupSkipped: 0, verdictsApplied: 0, newItems: [], warnings, ledgerSummary: ledgerSummaryLine(change) };
   }
 
   // 只有新增发现才推进轮次；纯判定（修复/复核/忽略）记在当前轮
@@ -853,9 +737,6 @@ function commitDraft(projectRoot, draft, opts) {
     added++;
   }
 
-  // 3) lessons
-  const lessonsAdded = applyLessons(projectRoot, delta.lessons, warnings);
-
   change.round = round;
   if (!Array.isArray(change.appliedDraftIds)) change.appliedDraftIds = [];
   change.appliedDraftIds.push(draft.draftId);
@@ -866,7 +747,7 @@ function commitDraft(projectRoot, draft, opts) {
   deleteDraft(projectRoot, draft.draftId);
   return {
     status: 'committed', changeId, round, created, alreadyApplied: false,
-    newCount: added, reopened, dupSkipped, verdictsApplied, lessonsAdded, newItems, warnings,
+    newCount: added, reopened, dupSkipped, verdictsApplied, newItems, warnings,
     ledgerSummary: ledgerSummaryLine(change),
   };
 }
@@ -902,11 +783,11 @@ function recoverDrafts(projectRoot) {
 module.exports = {
   SCHEMA_VERSION,
   SCHEMA: { DRAFT_TTL_MS, MAX_APPLIED_DRAFTS },
-  reviewRoot, changesRoot, draftsRoot, lessonsPath, changeFile, draftFile,
+  reviewRoot, changesRoot, draftsRoot, changeFile, draftFile,
   normalizeId, deriveIdFromBranch, ticketOf, resolveChange,
   readChange, listChanges, listChangesByRecent, saveChange, listDrafts, readDraft, deleteDraft,
   createDraft, commitDraft, dropDraft, recoverDrafts, suggestedChangeId, buildPendingNotice,
-  buildFindingsExcerpt, buildLessonsExcerpt, readLessons, applyLessons,
+  buildFindingsExcerpt,
   parseChangeState, STATE_PREFIX, VIEW_TEMPLATE,
   normPath, levelRank,
 };

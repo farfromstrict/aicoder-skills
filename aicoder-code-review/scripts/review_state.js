@@ -2,7 +2,7 @@
 'use strict';
 
 // 多轮台账写回（唯一写者）。所有写入先落 drafts/<draftId>.json，再按 change 归属自动/手动提交到
-// changes/<changeId>/review.js（STATE + 运行时 VIEW）；lessons 写入 lessons.json。
+// changes/<changeId>/review.js（STATE + 运行时 VIEW）。
 //
 // 用法：
 //   node review_state.js write <uid> <deltaFile|-> [--change id]            # 步骤5：写发现/判定草稿
@@ -69,7 +69,7 @@ if (cmd === 'write') {
   let delta;
   try { delta = JSON.parse(deltaText); }
   catch (e) { die('delta JSON 解析失败: ' + e.message); }
-  if (!delta.new && !delta.verdicts && !delta.lessons) die('delta 缺 new/verdicts/lessons');
+  if (!delta.new && !delta.verdicts) die('delta 缺 new/verdicts');
 
   const changeIdx = args.indexOf('--change');
   const changeArg = changeIdx >= 0 ? args[changeIdx + 1] : '';

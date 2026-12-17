@@ -92,6 +92,22 @@
   dialog.modal::backdrop { background: rgba(15, 23, 42, .45); }
   .modal-box { width: min(1000px, 93vw); max-height: 86vh; background: #fff; border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.25); display: flex; flex-direction: column; overflow: hidden; }
   #dlgTable .modal-box { width: min(1180px, 95vw); }
+  #dlgLedger .modal-box { width: min(1120px, 96vw); }
+  .ledger-counts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+  .ledger-count-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .ledger-count-label { color: var(--muted); margin-right: 4px; white-space: nowrap; }
+  .ledger-chip { padding: 1px 8px; border-radius: 10px; font-size: 11px; border: 1px solid #d1d5db; background: #f3f4f6; color: #374151; white-space: nowrap; }
+  .ledger-chip.open, .ledger-chip.pending { background: #f3f4f6; color: #4b5563; border-color: #d1d5db; }
+  .ledger-chip.resolved { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+  .ledger-chip.closed { background: #f0fdf4; color: #15803d; border-color: #bbf7d0; }
+  .ledger-chip.decided { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+  .ledger-chip.invalid { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+  .ledger-chip.fix { background: #e3f6ea; color: #15803d; border-color: #bbf7d0; }
+  .ledger-chip.ignore { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+  .ledger-table-wrap { overflow-x: auto; }
+  .ledger-table th, .ledger-table td { padding: 5px 8px; font-size: 12px; }
+  .ledger-table th { white-space: nowrap; }
+  .ledger-table td:nth-child(1), .ledger-table td:nth-child(2), .ledger-table td:nth-child(3), .ledger-table td:nth-child(7), .ledger-table td:nth-child(8) { white-space: nowrap; }
   .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }
   .modal-head h2 { margin: 0; font-size: 16px; }
   .modal-close { border: 0; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; color: var(--muted); padding: 0 4px; }
@@ -118,6 +134,7 @@
 <div class="fab-dock">
   <button type="button" class="fab" id="fabTable" title="查看问题表格">问题表格</button>
   <button type="button" class="fab secondary" id="fabFeedback" title="查看反馈文案">反馈文案</button>
+  <button type="button" class="fab secondary" id="fabLedger" title="查看台账信息">台账信息</button>
 </div>
 
 <dialog class="modal" id="dlgTable">
@@ -141,6 +158,13 @@
   </div>
 </dialog>
 
+<dialog class="modal" id="dlgLedger">
+  <div class="modal-box">
+    <div class="modal-head"><h2>台账信息</h2><button type="button" class="modal-close" data-close="dlgLedger">×</button></div>
+    <div class="modal-body" id="ledgerBody"></div>
+  </div>
+</dialog>
+
 <script src="index.js"></script>
 <script>
 (function () {
@@ -151,8 +175,11 @@
   var view = document.getElementById('view');
   var fabTable = document.getElementById('fabTable');
   var fabFeedback = document.getElementById('fabFeedback');
+  var fabLedger = document.getElementById('fabLedger');
   var dlgTable = document.getElementById('dlgTable');
   var dlgFeedback = document.getElementById('dlgFeedback');
+  var dlgLedger = document.getElementById('dlgLedger');
+  var ledgerBody = document.getElementById('ledgerBody');
   var summaryTableBody = document.getElementById('summaryTableBody');
   var tableMeta = document.getElementById('tableMeta');
   var fbText = document.getElementById('fbText');
@@ -259,9 +286,22 @@
   function applyLedgerBadges() {
     var v = window.__REVIEW_VIEW__;
     var m = v && v.meta;
-    statusEl.textContent = m
-      ? '当前台账：第 ' + (m.round == null ? '-' : m.round) + ' 轮 · 共 ' + m.total + ' 项'
-      : '';
+    var st = window.__REVIEW_STATE__;
+    if (m || st) {
+      var meta = (st && st.meta) || {};
+      var cid = (st && st.changeId) || (m && m.changeId) || '';
+      var round = m && m.round != null ? m.round : (st && st.round != null ? st.round : null);
+      var base = meta.baseRef || '（无）';
+      if (meta.baseSha) base += '（' + String(meta.baseSha).slice(0, 7) + '）';
+      var parts = ['当前台账'];
+      if (cid) parts.push(cid);
+      parts.push('分支：' + (meta.branch || '（无）'));
+      parts.push('基线：' + base);
+      if (round != null) parts.push('第 ' + round + ' 轮');
+      statusEl.textContent = parts.join(' · ');
+    } else {
+      statusEl.textContent = '';
+    }
     var slots = document.querySelectorAll('[data-status-fid]');
     for (var i = 0; i < slots.length; i++) {
       var slot = slots[i];
@@ -310,6 +350,56 @@
       var rid = rows[r].getAttribute('data-fid');
       rows[r].hidden = !!val && effectiveDecision(rid).key !== val;
     }
+  }
+
+  function renderLedgerInfo() {
+    if (!ledgerBody) return;
+    var st = window.__REVIEW_STATE__;
+    if (!st || !Array.isArray(st.findings)) {
+      ledgerBody.innerHTML = '<p class="lvl-none">当前轮次暂无台账信息</p>';
+      return;
+    }
+    var findings = st.findings || [];
+    var statusLabels = { open: '未决', resolved: '待复核', closed: '已关闭', decided: '决策不改', invalid: '已忽略' };
+    var statusOrder = ['open', 'resolved', 'closed', 'decided', 'invalid'];
+    var statusCounts = { open: 0, resolved: 0, closed: 0, decided: 0, invalid: 0 };
+    findings.forEach(function (f) {
+      if (statusCounts[f.status] != null) statusCounts[f.status]++;
+    });
+    var decCounts = { pending: 0, fix: 0, ignore: 0 };
+    findings.forEach(function (f) {
+      var k = effectiveDecision(f.id).key;
+      decCounts[k] = (decCounts[k] || 0) + 1;
+    });
+    function chip(text, cls) {
+      return '<span class="ledger-chip' + (cls ? ' ' + cls : '') + '">' + esc(text) + '</span>';
+    }
+    var statusHtml = statusOrder.map(function (k) {
+      return chip(statusLabels[k] + ' ' + statusCounts[k], k);
+    }).join('');
+    var decHtml = ['pending', 'fix', 'ignore'].map(function (k) {
+      return chip(DECISION_LABEL[k] + ' ' + decCounts[k], k);
+    }).join('');
+    var rows = findings.map(function (f) {
+      var id = f.id || '';
+      var created = f.createdRound != null ? ('第 ' + f.createdRound + ' 轮') : '—';
+      var statusLabel = statusLabels[f.status] || f.status || '—';
+      var dec = effectiveDecision(id);
+      var decLabel = DECISION_LABEL[dec.key] || '待定';
+      var decTitle = dec.reason ? ' title="' + escAttr(dec.reason) + '"' : '';
+      var resolved = f.resolvedRound != null ? ('第 ' + f.resolvedRound + ' 轮') : '—';
+      var closed = f.closedRound != null ? ('第 ' + f.closedRound + ' 轮') : '—';
+      return '<tr><td>' + esc(created) + '</td><td>' + esc(id) + '</td><td>' + esc(f.level || '') + '</td><td>'
+        + esc(f.title || '') + '</td><td>' + esc(statusLabel) + '</td><td' + decTitle + '>' + esc(decLabel)
+        + '</td><td>' + esc(resolved) + '</td><td>' + esc(closed) + '</td></tr>';
+    }).join('');
+    ledgerBody.innerHTML = '<div class="ledger-counts">'
+      + '<div class="ledger-count-row"><span class="ledger-count-label">状态计数</span>' + statusHtml + '</div>'
+      + '<div class="ledger-count-row"><span class="ledger-count-label">决策计数</span>' + decHtml + '</div>'
+      + '</div>'
+      + '<div class="ledger-table-wrap"><table class="summary-table ledger-table"><thead><tr>'
+      + '<th>轮次</th><th>编号</th><th>级别</th><th>问题</th><th>状态</th><th>决策</th><th>修复轮次</th><th>关闭轮次</th>'
+      + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
   function updateTableMeta() {
@@ -420,7 +510,8 @@
         changeId: r.changeId || null,
         round: r.round == null ? null : r.round,
         namespace: r.changeId || ('draft:' + it.key),
-        total: 0
+        total: 0,
+        statePath: it.state || null
       };
       fbState = loadFb();
       var label = (r.changeId ? esc(r.changeId) + ' · ' : '')
@@ -494,7 +585,7 @@
   };
 
   function syncBodyModal() {
-    var open = (dlgTable && dlgTable.open) || (dlgFeedback && dlgFeedback.open);
+    var open = (dlgTable && dlgTable.open) || (dlgFeedback && dlgFeedback.open) || (dlgLedger && dlgLedger.open);
     document.body.classList.toggle('modal-open', !!open);
   }
 
@@ -508,6 +599,21 @@
   }
   bindDialog(dlgTable);
   bindDialog(dlgFeedback);
+  bindDialog(dlgLedger);
+
+  fabLedger.onclick = function () {
+    var show = function () {
+      renderLedgerInfo();
+      dlgLedger.showModal();
+      syncBodyModal();
+    };
+    if (!ctx || !ctx.statePath) { show(); return; }
+    var url = ctx.statePath + (ctx.statePath.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now();
+    loadScript(url, function () {
+      applyLedgerBadges();
+      show();
+    }, show);
+  };
 
   document.getElementById('fbCopy').onclick = function () {
     var self = this;

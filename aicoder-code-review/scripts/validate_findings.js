@@ -22,10 +22,6 @@ function validate(obj) {
   if (typeof obj.agent !== 'string' || !obj.agent.trim()) push('agent 必须是非空字符串');
   if (!Array.isArray(obj.findings)) push('findings 必须是数组');
   if (typeof obj.overall !== 'string') push('overall 必须是字符串');
-  if (obj.lessons !== undefined &&
-      (!Array.isArray(obj.lessons) || obj.lessons.some(x => typeof x !== 'string'))) {
-    push('lessons 必须是字符串数组（可省略）');
-  }
 
   const seen = new Set();
   if (Array.isArray(obj.findings)) {

@@ -238,7 +238,7 @@ const LEVEL_RULES = {
 };
 levelRule = LEVEL_RULES[reviewLevel];
 
-// 2.5/2.6 多轮上下文（历史项+惯例）在 exts 计算后由 review_store 生成
+// 2.5 多轮上下文（历史项）在 exts 计算后由 review_store 生成
 
 
 // 3. 落盘：≤阈值整份，>阈值按模块分块；超时长块按文件二次切分
@@ -287,7 +287,7 @@ const exts = new Set(files.map(f => path.extname(f.path).toLowerCase()));
 
 // 2.5/2.6 多轮上下文：恢复草稿 + 解析 changeId + 按相关性/预算生成注入片段
 const recoveryWarnings = store.recoverDrafts(projectRoot);
-const legacyFiles = ['issues.md', 'lessons.md', 'review.md'].filter(f => fs.existsSync(path.join(projectRoot, '.aicoder', 'code-review', f)));
+const legacyFiles = ['issues.md', 'review.md'].filter(f => fs.existsSync(path.join(projectRoot, '.aicoder', 'code-review', f)));
 if (legacyFiles.length) recoveryWarnings.push('检测到旧版台账（未读取）：' + legacyFiles.join(', '));
 const currentBranch = gitTry(['symbolic-ref', '--short', 'HEAD']);
 const baseCommitSha = worktree ? gitTry(['rev-parse', 'HEAD']) : base;
@@ -299,8 +299,6 @@ const changeResolution = store.resolveChange({
 const resolvedChange = changeResolution.status === 'resolved'
   ? store.readChange(projectRoot, changeResolution.changeId)
   : null;
-const extsArr = [...exts];
-const lessonsText = store.buildLessonsExcerpt(projectRoot, { changedFiles: changedFileList, exts: extsArr });
 const issuesText = changeResolution.status === 'resolved'
   ? store.buildFindingsExcerpt(resolvedChange, changedFileList)
   : '';
@@ -337,7 +335,7 @@ const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
   diffDir, findingsDir, validateScript, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
   branch: currentBranch, baseSha: baseCommitSha, changeResolution, recoveryWarnings,
-  lessonsText, issuesText,
+  issuesText,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -359,7 +357,6 @@ if (chunks.length <= 1) {
     .replace('{{READ_BATCHES}}', buildReadBatches({ chunks: [c], checklistPath, diffDir, projectRoot }))
     .replace('{{LEVEL_RULE}}', levelRule)
     .replace('{{FOCUS}}', focusText)
-    .replace('{{LESSONS}}', lessonsText || '（无惯例缓存）')
     .replace('{{ISSUES}}', issuesText || '（无历史未决/决策项）')
     .replace(/\{\{FINDINGS_FILE\}\}/g, path.join(findingsDir, 'all.json'))
     .replace(/\{\{VALIDATE_SCRIPT\}\}/g, validateScript);

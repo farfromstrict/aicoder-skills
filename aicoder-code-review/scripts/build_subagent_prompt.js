@@ -64,7 +64,6 @@ groups.forEach((group, i) => {
     .replace('{{READ_BATCHES}}', buildReadBatches({ chunks: selectedChunks, checklistPath: manifest.checklistPath, diffDir, projectRoot }))
     .replace('{{LEVEL_RULE}}', manifest.levelRule || '')
     .replace('{{FOCUS}}', focusText)
-    .replace('{{LESSONS}}', manifest.lessonsText || '（无惯例缓存）')
     .replace('{{ISSUES}}', manifest.issuesText || '（无历史未决/决策项）')
     .replace(/\{\{FINDINGS_FILE\}\}/g, path.join(findingsDir, `f${i + 1}.json`))
     .replace(/\{\{VALIDATE_SCRIPT\}\}/g, validateScript);

@@ -6,7 +6,7 @@
 //
 // 用法: node finalize.js <uid> - [--change <id>] <<'EOF' ...decision JSON... EOF
 //   decision: { groups:[{keep,merge:[],title?,controversy?}], drop:[], overall, controversy,
-//               verdicts:[{id,status,reason?}], lessons:[] }
+//               verdicts:[{id,status,reason?}] }
 //
 // stdout 一行 JSON brief；错误写 stderr 并 exit 1。
 
@@ -46,7 +46,6 @@ if (Array.isArray(manifest.recoveryWarnings)) warnings.push(...manifest.recovery
 // ---- 1. 读并校验 findings 文件（坏文件按零发现跳过 + warning） ----
 const findingsDir = manifest.findingsDir || path.join(workDir, 'findings');
 const allFindings = [];        // { ref, agent, ...finding }
-const allLessons = [];
 const allOveralls = [];
 let files = [];
 try { files = fs.readdirSync(findingsDir).filter(f => f.endsWith('.json')).sort(); }
@@ -64,7 +63,6 @@ for (const file of files) {
   }
   const agent = String(obj.agent || file.replace(/\.json$/, ''));
   if (typeof obj.overall === 'string' && obj.overall.trim()) allOveralls.push(obj.overall.trim());
-  if (Array.isArray(obj.lessons)) for (const l of obj.lessons) if (typeof l === 'string' && l.trim()) allLessons.push(l.trim());
   for (const f of obj.findings) {
     const baseRef = String(f.id);
     const ref = allFindings.some(x => x.ref === baseRef) ? agent + '-' + baseRef : baseRef;
@@ -138,7 +136,6 @@ function pathOf(anchor) {
 const delta = {
   new: items.map(it => ({ level: it.level, title: it.title, path: pathOf(it.anchor) })),
   verdicts: Array.isArray(decision.verdicts) ? decision.verdicts : [],
-  lessons: [...allLessons, ...(Array.isArray(decision.lessons) ? decision.lessons : [])],
 };
 
 let draft;

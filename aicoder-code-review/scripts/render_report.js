@@ -2,7 +2,7 @@
 'use strict';
 
 // 报告渲染：生成 HTML 片段，数据分散到各 change/draft 的 rounds.js，
-// 维护唯一外壳 reports/entry.html 与唯一清单 reports/index.js（currentKey + items）。
+// 维护唯一外壳 reports/index.html 与唯一清单 reports/index.js（currentKey + items）。
 // 由 finalize.js 以模块方式调用，不解析 Markdown、不读子代理回执文本。
 
 const fs = require('fs');
@@ -19,7 +19,7 @@ function todayIso() { return new Date().toISOString().slice(0, 10); }
 
 function reviewRoot(projectRoot) { return path.join(projectRoot, '.aicoder', 'code-review'); }
 function reportsDir(projectRoot) { return path.join(reviewRoot(projectRoot), 'reports'); }
-function entryPath(projectRoot) { return path.join(reportsDir(projectRoot), 'entry.html'); }
+function entryPath(projectRoot) { return path.join(reportsDir(projectRoot), 'index.html'); }
 function indexPath(projectRoot) { return path.join(reportsDir(projectRoot), 'index.js'); }
 
 // 报告数据目录：committed → changes/<changeId>，pending → drafts/<draftId>
@@ -27,7 +27,7 @@ function roundsPathFor(projectRoot, kind, id) {
   const sub = kind === 'draft' ? 'drafts' : 'changes';
   return path.join(reviewRoot(projectRoot), sub, id, 'rounds.js');
 }
-// 相对 reports/ 目录的路径（entry.html 在 reports/ 下动态加载）
+// 相对 reports/ 目录的路径（index.html 在 reports/ 下动态加载）
 function relFromReports(projectRoot, file) {
   const r = path.relative(reportsDir(projectRoot), file).replace(/\\/g, '/');
   return r.startsWith('.') ? r : './' + r;
@@ -186,7 +186,7 @@ function buildHtml(d) {
     out.push('</div></details>');
   }
 
-  // 问题表格由悬浮按钮打开；放入 template 供 entry.html 复制进弹窗
+  // 问题表格由悬浮按钮打开；放入 template 供 index.html 复制进弹窗
   out.push('<template id="summary-table-tpl">');
   out.push('<table class="summary-table"><thead><tr><th>编号</th><th>级别</th><th>决策状态</th><th>文件</th><th>问题</th></tr></thead><tbody>');
   if (!findings.length) {
