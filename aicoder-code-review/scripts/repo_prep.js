@@ -45,7 +45,10 @@ let levelRule = '';
 const uid = `${process.pid}-${Date.now()}`;
 const outRoot = path.join(os.tmpdir(), `review-prep-${uid}`);
 const diffDir = path.join(outRoot, 'diffs');
+const findingsDir = path.join(outRoot, 'findings');
 fs.mkdirSync(diffDir, { recursive: true });
+fs.mkdirSync(findingsDir, { recursive: true });
+const validateScript = path.join(skillRoot, 'scripts', 'validate_findings.js');
 
 function git(args, quiet) {
   return execFileSync('git', args, {
@@ -332,7 +335,7 @@ fs.writeFileSync(checklistPath, (body.trim() ? header + body : '（无适用清�
 
 const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
-  diffDir, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
+  diffDir, findingsDir, validateScript, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
   branch: currentBranch, baseSha: baseCommitSha, changeResolution, recoveryWarnings,
   lessonsText, issuesText,
 };
@@ -357,7 +360,9 @@ if (chunks.length <= 1) {
     .replace('{{LEVEL_RULE}}', levelRule)
     .replace('{{FOCUS}}', focusText)
     .replace('{{LESSONS}}', lessonsText || '（无惯例缓存）')
-    .replace('{{ISSUES}}', issuesText || '（无历史未决/决策项）');
+    .replace('{{ISSUES}}', issuesText || '（无历史未决/决策项）')
+    .replace(/\{\{FINDINGS_FILE\}\}/g, path.join(findingsDir, 'all.json'))
+    .replace(/\{\{VALIDATE_SCRIPT\}\}/g, validateScript);
   const promptPath = path.join(outRoot, 'prompt.md');
   fs.writeFileSync(promptPath, prompt);
   brief.agentPromptFile = promptPath;

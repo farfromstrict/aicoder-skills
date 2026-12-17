@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>代码审查报告</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --line:#e3e6eb; --text:#1f2430; --muted:#6b7280; --accent:#2b5cff; --ok:#1f9d55; --warn:#c4800a; --bad:#d33a3a; }
+  html { scrollbar-gutter: stable; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.6; }
+  body.modal-open { overflow: hidden; }
+  header { padding: 12px 20px; background: #1f2937; color: #fff; display: flex; align-items: center; gap: 14px; }
+  header h1 { margin: 0; font-size: 16px; }
+  #pick { flex: 1; max-width: 520px; padding: 5px 8px; font-size: 13px; }
+  #refresh { cursor: pointer; font-size: 12px; padding: 5px 12px; border: 1px solid #6b7280; border-radius: 4px; background: #374151; color: #fff; }
+  .status { padding: 6px 20px; background: #fff; border-bottom: 1px solid #eee; color: #555; font-size: 12px; min-height: 18px; }
+  main { padding: 20px 20px 90px; max-width: 1200px; margin: 0 auto; }
+  .round { background: var(--card); padding: 20px 28px; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  .meta { color: #666; font-size: 13px; margin-bottom: 16px; }
+  h1 { font-size: 20px; border-bottom: 2px solid #e5e7eb; padding-bottom: 6px; margin-top: 28px; }
+  .list-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+  .tool-btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer; color: #4b5563; }
+  .tool-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .filter-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: auto; }
+  .status-filter { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; color: #374151; background: #fff; }
+  .lvl-details { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; overflow: hidden; background: #fff; }
+  .lvl-summary { list-style: none; cursor: pointer; padding: 10px 14px; background: #fafbfc; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; user-select: none; }
+  .lvl-summary::-webkit-details-marker { display: none; }
+  .lvl-summary::before { content: "▸"; color: var(--muted); font-size: 12px; }
+  .lvl-details[open] > .lvl-summary::before { content: "▾"; }
+  .lvl-summary.static { cursor: default; }
+  .lvl-summary.static::before { content: ""; }
+  .lvl-empty { background: #fff; }
+  .lvl-count { margin-left: 0; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 10px; line-height: 1.6; }
+  .lvl-count.zero { background: #e3f6ea; color: #15803d; border: 1px solid #bbf7d0; }
+  .lvl-count.nonzero { background: #fde3e3; color: #b91c1c; border: 1px solid #fecaca; }
+  .lvl-decisions { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .lvl-decision { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 10px; line-height: 1.6; }
+  .lvl-decision[data-lvl-decision="pending"] { background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db; }
+  .lvl-decision[data-lvl-decision="fix"] { background: #e3f6ea; color: #15803d; border: 1px solid #bbf7d0; }
+  .lvl-decision[data-lvl-decision="ignore"] { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
+  .lvl-items { padding: 4px 14px 14px; }
+  .lvl-none { color: var(--muted); margin: 8px 0; }
+  .finding { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; background: #fff; overflow: hidden; }
+  .finding-summary { list-style: none; cursor: pointer; user-select: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 16px; }
+  .finding-summary::-webkit-details-marker { display: none; }
+  .finding-summary::before { content: "▸"; color: var(--muted); font-size: 12px; }
+  .finding[open] > .finding-summary::before { content: "▾"; }
+  .finding-body { padding: 0 16px 14px; }
+  .finding-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .finding-no { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; border-radius: 11px; background: #eef1f6; color: #374151; font-size: 12px; font-weight: 600; padding: 0 7px; }
+  .finding-title { font-weight: 600; font-size: 15px; flex: 1; min-width: 180px; }
+  .finding-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .chip { display: inline-block; border-radius: 5px; padding: 2px 8px; font-size: 12px; font-family: Consolas, Menlo, monospace; line-height: 1.6; word-break: break-all; }
+  .chip.path { background: #eef4ff; color: #1d4ed8; border: 1px solid #c7d8ff; }
+  .chip.lines { background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; white-space: nowrap; }
+  .chip.file { background: #f3f4f6; color: #374151; border: 1px solid #d1d5db; white-space: nowrap; word-break: normal; }
+  .finding-impact { margin: 8px 0 10px; color: #374151; font-size: 14px; line-height: 1.7; }
+  .finding-impact .lbl, .finding-controversy .lbl { color: var(--muted); font-weight: 600; }
+  .code-block { margin: 8px 0 10px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .code-label { background: #f3f5f8; padding: 5px 10px; font-size: 12px; color: #4b5563; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .code-lines { margin: 0; background: #0d1117; color: #c9d1d9; padding: 8px 0; overflow: auto; font: 13px/1.55 Consolas, Menlo, monospace; }
+  .code-lines .cl { display: flex; min-height: 1.55em; }
+  .code-lines .ln { flex: 0 0 48px; text-align: right; padding-right: 12px; color: #8b949e; user-select: none; }
+  .code-lines .tx { flex: 1; white-space: pre; padding-right: 12px; }
+  .finding-controversy { margin: 6px 0 10px; color: #92400e; background: #fffbeb; border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+  .feedback { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
+  .fb-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .fb-btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer; color: #4b5563; }
+  .fb-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .fb-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .fb-note { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 13px; resize: vertical; min-height: 44px; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px; margin-left: 4px; vertical-align: middle; white-space: nowrap; }
+  .badge.open { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
+  .badge.resolved { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .badge.closed { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+  .badge.decided { background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe; }
+  .badge.invalid { background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db; }
+  .badge.pending { background: #f3f4f6; color: #4b5563; border: 1px solid #d1d5db; }
+  .badge.fix { background: #e3f6ea; color: #15803d; border: 1px solid #bbf7d0; }
+  .badge.ignore { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
+  .badge.local { border-style: dashed; }
+  .warn { color: #b45309; font-size: 13px; }
+  .fab-dock { position: fixed; left: 16px; top: 112px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+  .fab { border: 0; border-radius: 999px; padding: 10px 16px; background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,.2); white-space: nowrap; }
+  .fab:hover { filter: brightness(.95); }
+  .fab.secondary { background: #4b5563; }
+  dialog.modal { border: 0; padding: 0; margin: 0; background: transparent; max-width: none; max-height: none; }
+  dialog.modal[open] { position: fixed; inset: 0; width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
+  dialog.modal::backdrop { background: rgba(15, 23, 42, .45); }
+  .modal-box { width: min(1000px, 93vw); max-height: 86vh; background: #fff; border-radius: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.25); display: flex; flex-direction: column; overflow: hidden; }
+  #dlgTable .modal-box { width: min(1180px, 95vw); }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .modal-head h2 { margin: 0; font-size: 16px; }
+  .modal-close { border: 0; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; color: var(--muted); padding: 0 4px; }
+  .modal-body { padding: 14px 16px; overflow: auto; overscroll-behavior: contain; }
+  .summary-table { border-collapse: collapse; width: 100%; margin: 0; }
+  .summary-table th, .summary-table td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; font-size: 13px; vertical-align: top; }
+  .summary-table th { background: #f0f2f5; }
+  .fb-meta { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  #fbText { width: 100%; min-height: 300px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: 12px/1.6 Consolas, Menlo, monospace; color: #374151; background: #fbfcfd; resize: vertical; }
+  .modal-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
+  button.primary { background: var(--accent); border: 0; color: #fff; border-radius: 6px; padding: 7px 16px; cursor: pointer; font-size: 13px; font-weight: 600; }
+  button.primary:hover { filter: brightness(.95); }
+</style>
+</head>
+<body>
+<header>
+  <h1>代码审查报告</h1>
+  <select id="pick" title="选择审查轮次"></select>
+  <button id="refresh" title="重新读取台账状态">刷新</button>
+</header>
+<div class="status" id="status"></div>
+<main><div class="round" id="view"></div></main>
+
+<div class="fab-dock">
+  <button type="button" class="fab" id="fabTable" title="查看问题表格">问题表格</button>
+  <button type="button" class="fab secondary" id="fabFeedback" title="查看反馈文案">反馈文案</button>
+</div>
+
+<dialog class="modal" id="dlgTable">
+  <div class="modal-box">
+    <div class="modal-head"><h2>问题表格</h2><button type="button" class="modal-close" data-close="dlgTable">×</button></div>
+    <div class="modal-body">
+      <div class="fb-meta" id="tableMeta"></div>
+      <div id="summaryTableBody"></div>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="modal" id="dlgFeedback">
+  <div class="modal-box">
+    <div class="modal-head"><h2>反馈文案</h2><button type="button" class="modal-close" data-close="dlgFeedback">×</button></div>
+    <div class="modal-body">
+      <div class="fb-meta" id="fbMeta"></div>
+      <textarea id="fbText" readonly spellcheck="false"></textarea>
+      <div class="modal-actions"><button type="button" class="primary" id="fbCopy">复制文案</button></div>
+    </div>
+  </div>
+</dialog>
+
+<script src="index.js"></script>
+<script>
+(function () {
+  var idx = window.__REPORT_INDEX__ || { currentKey: null, items: [] };
+  var items = Array.isArray(idx.items) ? idx.items : [];
+  var pick = document.getElementById('pick');
+  var statusEl = document.getElementById('status');
+  var view = document.getElementById('view');
+  var fabTable = document.getElementById('fabTable');
+  var fabFeedback = document.getElementById('fabFeedback');
+  var dlgTable = document.getElementById('dlgTable');
+  var dlgFeedback = document.getElementById('dlgFeedback');
+  var summaryTableBody = document.getElementById('summaryTableBody');
+  var tableMeta = document.getElementById('tableMeta');
+  var fbText = document.getElementById('fbText');
+  var fbMeta = document.getElementById('fbMeta');
+
+  var FB_STATUSES = [
+    { key: 'resolved', label: '修复' },
+    { key: 'invalid', label: '忽略' }
+  ];
+  var DECISION_LABEL = { pending: '待定', fix: '修复', ignore: '忽略' };
+
+  var ctx = null;
+  var fbState = {};
+
+  document.getElementById('refresh').onclick = function () { location.reload(); };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function escAttr(s) { return esc(s); }
+
+  function loadScript(src, ok, fail) {
+    var s = document.createElement('script');
+    s.src = src; s.onload = ok; s.onerror = fail || function () {};
+    document.head.appendChild(s);
+  }
+
+  function nsKey() {
+    if (!ctx) return '';
+    var loc = location.pathname || '';
+    var h = 0;
+    for (var i = 0; i < loc.length; i++) h = ((h << 5) - h + loc.charCodeAt(i)) | 0;
+    return 'aicoder-review-feedback:' + (h >>> 0).toString(36) + ':' + ctx.namespace;
+  }
+  function loadFb() {
+    try {
+      var raw = localStorage.getItem(nsKey());
+      var obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch (e) { return {}; }
+  }
+  function saveFb() {
+    if (!ctx) return;
+    try { localStorage.setItem(nsKey(), JSON.stringify(fbState)); } catch (e) {}
+  }
+  function fbRecord(fid) {
+    var x = fbState[fid];
+    if (!x || typeof x !== 'object') return { status: '', note: '' };
+    return {
+      status: typeof x.status === 'string' ? x.status : '',
+      note: typeof x.note === 'string' ? x.note : ''
+    };
+  }
+  function touchFb(fid) {
+    var x = fbState[fid];
+    if (!x || typeof x !== 'object') { x = { status: '', note: '' }; fbState[fid] = x; }
+    if (typeof x.status !== 'string') x.status = '';
+    if (typeof x.note !== 'string') x.note = '';
+    return x;
+  }
+
+  // 决策：本地反馈优先，其次台账状态；归并为 待定 / 修复 / 忽略
+  function decisionFromRaw(st) {
+    if (st === 'resolved' || st === 'closed') return 'fix';
+    if (st === 'invalid' || st === 'decided') return 'ignore';
+    return 'pending';
+  }
+  function effectiveDecision(fid) {
+    var loc = fbRecord(fid);
+    if (loc.status) {
+      return {
+        key: decisionFromRaw(loc.status),
+        raw: loc.status,
+        local: true,
+        reason: loc.note || '',
+        round: ctx ? ctx.round : null
+      };
+    }
+    var v = window.__REVIEW_VIEW__;
+    var fs = (v && v.findings) || {};
+    var st = fs[fid];
+    if (st && st.status) {
+      return {
+        key: decisionFromRaw(st.status),
+        raw: st.status,
+        local: false,
+        reason: st.reason || '',
+        round: st.round
+      };
+    }
+    return { key: 'pending', raw: '', local: false, reason: '', round: null };
+  }
+  function decisionCountsOf(cards) {
+    var c = { pending: 0, fix: 0, ignore: 0 };
+    for (var i = 0; i < cards.length; i++) {
+      var k = effectiveDecision(cards[i].getAttribute('data-fid')).key;
+      c[k] = (c[k] || 0) + 1;
+    }
+    return c;
+  }
+
+  function applyLedgerBadges() {
+    var v = window.__REVIEW_VIEW__;
+    var m = v && v.meta;
+    statusEl.textContent = m
+      ? '当前台账：第 ' + (m.round == null ? '-' : m.round) + ' 轮 · 共 ' + m.total + ' 项'
+      : '';
+    var slots = document.querySelectorAll('[data-status-fid]');
+    for (var i = 0; i < slots.length; i++) {
+      var slot = slots[i];
+      var fid = slot.getAttribute('data-status-fid');
+      var eff = effectiveDecision(fid);
+      slot.innerHTML = '';
+      var b = document.createElement('span');
+      b.className = 'badge ' + eff.key + (eff.local ? ' local' : '');
+      b.textContent = DECISION_LABEL[eff.key] || eff.key;
+      var tip = (eff.local ? '本地决策：' : '台账决策：') + b.textContent;
+      if (eff.reason) tip += ' · ' + eff.reason;
+      if (eff.round != null) tip += '（第 ' + eff.round + ' 轮）';
+      b.title = tip;
+      slot.appendChild(b);
+    }
+    updateTableMeta();
+    applyStatusFilter();
+  }
+
+  function applyStatusFilter() {
+    var sel = view.querySelector('.status-filter');
+    var val = sel ? sel.value : '';
+    var v = window.__REVIEW_VIEW__;
+    var cards = view.querySelectorAll('.finding[data-fid]');
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      var fid = card.getAttribute('data-fid');
+      var k = effectiveDecision(fid).key;
+      card.hidden = !!val && k !== val;
+    }
+    var emptyGroups = view.querySelectorAll('.lvl-details.lvl-empty');
+    for (var eg = 0; eg < emptyGroups.length; eg++) emptyGroups[eg].hidden = !!val;
+    var groups = view.querySelectorAll('details.lvl-details');
+    for (var g = 0; g < groups.length; g++) {
+      var grp = groups[g];
+      if (!val) { grp.hidden = false; continue; }
+      var any = false;
+      var cs = grp.querySelectorAll('.finding[data-fid]');
+      for (var c = 0; c < cs.length; c++) if (!cs[c].hidden) { any = true; break; }
+      grp.hidden = !any;
+    }
+    var fw = view.querySelector('.filter-wrap');
+    if (fw) fw.hidden = !(v && v.meta);
+    var rows = document.querySelectorAll('#summaryTableBody tr[data-fid]');
+    for (var r = 0; r < rows.length; r++) {
+      var rid = rows[r].getAttribute('data-fid');
+      rows[r].hidden = !!val && effectiveDecision(rid).key !== val;
+    }
+  }
+
+  function updateTableMeta() {
+    var cards = view.querySelectorAll('.finding[data-fid]');
+    var total = cards.length;
+    var counts = decisionCountsOf(cards);
+    if (tableMeta) {
+      tableMeta.textContent = '问题数量：' + total + ' · 决策统计：待定 ' + counts.pending + ' / 修复 ' + counts.fix + ' / 忽略 ' + counts.ignore;
+    }
+    if (fabTable) {
+      fabTable.textContent = '问题表格 (' + (counts.fix + counts.ignore) + '/' + total + ')';
+    }
+    var groups = view.querySelectorAll('.lvl-details[data-level]');
+    for (var g = 0; g < groups.length; g++) {
+      var grp = groups[g];
+      var cs = grp.querySelectorAll('.finding[data-fid]');
+      var lc = decisionCountsOf(cs);
+      ['pending', 'fix', 'ignore'].forEach(function (k) {
+        var chip = grp.querySelector('.lvl-decision[data-lvl-decision="' + k + '"]');
+        if (chip) chip.textContent = DECISION_LABEL[k] + ' ' + lc[k];
+      });
+    }
+  }
+  function mountFeedback() {
+    var slots = view.querySelectorAll('.feedback[data-fid]');
+    for (var i = 0; i < slots.length; i++) {
+      var slot = slots[i];
+      var fid = slot.getAttribute('data-fid');
+      var st = fbRecord(fid);
+      var btns = FB_STATUSES.map(function (s) {
+        var on = st.status === s.key ? ' on' : '';
+        return '<button type="button" class="fb-btn' + on + '" data-fb-status="' + s.key
+          + '" data-fid="' + escAttr(fid) + '">' + esc(s.label) + '</button>';
+      }).join('');
+      slot.innerHTML = '<div class="fb-btns">' + btns + '</div>'
+        + '<textarea class="fb-note" data-fb-note="' + escAttr(fid)
+        + '" rows="2" placeholder="原因/说明（可选）">' + esc(st.note) + '</textarea>';
+    }
+  }
+
+  function collectFeedbackEntries() {
+    var out = [];
+    var cards = view.querySelectorAll('.finding[data-fid]');
+    for (var i = 0; i < cards.length; i++) {
+      var el = cards[i];
+      var fid = el.getAttribute('data-fid');
+      var st = fbRecord(fid);
+      if (!st.status && !st.note) continue;
+      var titleEl = el.querySelector('.finding-title');
+      out.push({
+        id: fid,
+        no: el.getAttribute('data-no') || '',
+        level: el.getAttribute('data-level') || '',
+        title: titleEl ? titleEl.textContent : '',
+        status: st.status,
+        note: st.note
+      });
+    }
+    return out;
+  }
+
+  function buildFeedbackText() {
+    var entries = collectFeedbackEntries();
+    var total = ctx ? (ctx.total || 0) : 0;
+    var name = ctx ? (ctx.changeId || ctx.itemKey) : '';
+    var rl = ctx ? (ctx.round == null ? '待确认' : ('第 ' + ctx.round + ' 轮')) : '';
+    var lines = [];
+    lines.push('## 代码审查反馈');
+    lines.push('- 变更：' + name + (rl ? ' · ' + rl : ''));
+    lines.push('- 已反馈：' + entries.length + ' / ' + total + ' 项');
+    if (!entries.length) {
+      lines.push('');
+      lines.push('（暂无反馈）');
+    } else {
+      lines.push('');
+      entries.forEach(function (e) {
+        var reason = e.note ? e.note.replace(/\r?\n/g, ' ').trim() : '';
+        lines.push('- [' + e.id + '] ' + (e.level || '') + ' ' + (DECISION_LABEL[decisionFromRaw(e.status)] || '待定')
+          + (reason ? ' · 原因：' + reason : '')
+          + ' · ' + String(e.title || '').replace(/\r?\n/g, ' '));
+      });
+    }
+    return lines.join('\n');
+  }
+
+  function refreshFbSummary() {
+    var entries = collectFeedbackEntries();
+    fabFeedback.textContent = '反馈文案' + (entries.length ? ' (' + entries.length + ')' : '');
+    fbText.value = buildFeedbackText();
+    fbMeta.textContent = ctx
+      ? ('已反馈 ' + entries.length + ' 项 / 共 ' + (ctx.total || 0) + ' 项 · 本地保存在浏览器，可复制回对话写回台账')
+      : '';
+  }
+
+  function render(key) {
+    var it = items.filter(function (i) { return i.key === key; })[0];
+    if (!it) return;
+    ctx = null; fbState = {};
+    window.__REVIEW_ROUNDS__ = null;
+    window.__REVIEW_STATE__ = null;
+    window.__REVIEW_VIEW__ = null;
+    statusEl.textContent = '';
+    loadScript(it.rounds, function () {
+      var rounds = window.__REVIEW_ROUNDS__ || [];
+      var r = rounds.filter(function (x) { return x.key === key; })[0] || rounds[0] || {};
+      ctx = {
+        itemKey: it.key,
+        changeId: r.changeId || null,
+        round: r.round == null ? null : r.round,
+        namespace: r.changeId || ('draft:' + it.key),
+        total: 0
+      };
+      fbState = loadFb();
+      var label = (r.changeId ? esc(r.changeId) + ' · ' : '')
+        + (r.round == null ? '待确认' : '第 ' + r.round + ' 轮');
+      view.innerHTML = '<div class="meta">' + label + ' · ' + esc(r.date || '') + ' · ' + esc(r.summary || '') + '</div>'
+        + (r.html || '<p>（无内容）</p>');
+      ctx.total = view.querySelectorAll('.finding').length;
+      mountFeedback();
+      refreshFbSummary();
+      updateTableMeta();
+      if (it.state) loadScript(it.state, applyLedgerBadges, applyLedgerBadges);
+      else applyLedgerBadges();
+    });
+  }
+
+  view.addEventListener('click', function (e) {
+    var listBtn = e.target.closest('[data-list-act]');
+    if (listBtn) {
+      var openAll = listBtn.getAttribute('data-list-act') === 'expand';
+      var groups = view.querySelectorAll('details.lvl-details, details.finding');
+      for (var i = 0; i < groups.length; i++) groups[i].open = openAll;
+      return;
+    }
+    var btn = e.target.closest('.fb-btn');
+    if (btn) {
+      var fid = btn.getAttribute('data-fid');
+      var key = btn.getAttribute('data-fb-status');
+      if (!fid || !key) return;
+      var cur = touchFb(fid);
+      cur.status = (cur.status === key) ? '' : key;
+      saveFb();
+      var box = btn.closest('.feedback');
+      if (box) {
+        var all = box.querySelectorAll('.fb-btn');
+        for (var j = 0; j < all.length; j++) {
+          all[j].classList.toggle('on', all[j].getAttribute('data-fb-status') === cur.status);
+        }
+      }
+      refreshFbSummary();
+      applyLedgerBadges();
+    }
+  });
+  view.addEventListener('input', function (e) {
+    var ta = e.target.closest('.fb-note');
+    if (!ta) return;
+    var fid = ta.getAttribute('data-fb-note');
+    if (!fid) return;
+    var cur = touchFb(fid);
+    cur.note = ta.value;
+    saveFb();
+    refreshFbSummary();
+    updateTableMeta();
+  });
+  view.addEventListener('change', function (e) {
+    if (e.target && e.target.closest && e.target.closest('.status-filter')) applyStatusFilter();
+  });
+
+  fabTable.onclick = function () {
+    var tpl = view.querySelector('#summary-table-tpl');
+    summaryTableBody.innerHTML = tpl ? tpl.innerHTML : '<p class="lvl-none">（暂无问题表格）</p>';
+    applyLedgerBadges();
+    applyStatusFilter();
+    updateTableMeta();
+    dlgTable.showModal();
+    syncBodyModal();
+  };
+  fabFeedback.onclick = function () {
+    refreshFbSummary();
+    dlgFeedback.showModal();
+    syncBodyModal();
+  };
+
+  function syncBodyModal() {
+    var open = (dlgTable && dlgTable.open) || (dlgFeedback && dlgFeedback.open);
+    document.body.classList.toggle('modal-open', !!open);
+  }
+
+  function bindDialog(dlg) {
+    dlg.addEventListener('close', syncBodyModal);
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) dlg.close(); });
+    var btns = dlg.querySelectorAll('[data-close]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function () { dlg.close(); });
+    }
+  }
+  bindDialog(dlgTable);
+  bindDialog(dlgFeedback);
+
+  document.getElementById('fbCopy').onclick = function () {
+    var self = this;
+    function done() {
+      var old = self.textContent;
+      self.textContent = '已复制';
+      setTimeout(function () { self.textContent = old; }, 1500);
+    }
+    function fallback() {
+      fbText.focus(); fbText.select();
+      try { document.execCommand('copy'); } catch (err) {}
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(fbText.value).then(done, function () { fallback(); done(); });
+    } else {
+      fallback(); done();
+    }
+  };
+
+  items.forEach(function (it) {
+    var o = document.createElement('option');
+    o.value = it.key;
+    o.textContent = it.label || it.key;
+    pick.appendChild(o);
+  });
+  var start = idx.currentKey && items.some(function (i) { return i.key === idx.currentKey; })
+    ? idx.currentKey : (items.length ? items[0].key : null);
+  if (start) pick.value = start;
+  pick.onchange = function () { render(pick.value); };
+  if (start) render(start);
+  else view.innerHTML = '<p>（暂无报告）</p>';
+})();
+</script>
+</body>
+</html>

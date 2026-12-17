@@ -2,7 +2,7 @@
 'use strict';
 
 // 多轮台账写回（唯一写者）。所有写入先落 drafts/<draftId>.json，再按 change 归属自动/手动提交到
-// changes/<changeId>/review.json；lessons 写入 lessons.json。
+// changes/<changeId>/review.js（STATE + 运行时 VIEW）；lessons 写入 lessons.json。
 //
 // 用法：
 //   node review_state.js write <uid> <deltaFile|-> [--change id]            # 步骤5：写发现/判定草稿
@@ -101,18 +101,35 @@ if (cmd === 'write') {
   const changeArg = idx >= 0 ? args[idx + 1] : '';
   const projectRoot = process.cwd();
   const draft = store.readDraft(projectRoot, draftId);
-  if (!draft) die('草稿不存在: ' + draftId + '（请在项目根目录运行；预期路径 ' + store.draftFile(projectRoot, draftId) + '）');
+  if (!draft) die('草稿不存在: ' + draftId + '（请在项目根目录运行；预期路径 ' + store.draftFile(projectRoot, draftId) + ' 或旧格式 drafts/' + draftId + '.json）');
   const target = changeArg || draft.targetChangeId || draft.derivedId;
   if (!target) die('未提供 --change <id>，草稿也没有可推断的 change 标识');
   try {
     const receipt = store.commitDraft(projectRoot, draft, { changeId: target });
     receipt.draftId = draftId;
+    // 草稿报告迁移到 change 目录并更新清单，失败不影响台账已落库
+    try {
+      require('./render_report').migrateDraftReport(projectRoot, draftId, receipt.changeId, receipt.round);
+    } catch (e) {
+      receipt.warnings = (receipt.warnings || []).concat('报告清单迁移失败：' + e.message);
+    }
     out(receipt);
   } catch (e) { die('补录失败: ' + e.message); }
 } else if (cmd === 'drop-draft') {
   const draftId = args[1];
   if (!draftId) die('usage: node review_state.js drop-draft <draftId>');
-  out(store.dropDraft(process.cwd(), draftId));
+  const projectRoot = process.cwd();
+  const receipt = store.dropDraft(projectRoot, draftId);
+  // 删除草稿目录（含 rounds.js）并移除清单条目
+  try {
+    const rp = require('./render_report');
+    const idx = rp.readIndex(projectRoot);
+    idx.items = (idx.items || []).filter(i => !(i && i.key === draftId));
+    if (idx.currentKey === draftId) idx.currentKey = idx.items.length ? idx.items[idx.items.length - 1].key : null;
+    rp.writeIndex(projectRoot, idx);
+    require('fs').rmSync(require('path').join(store.draftsRoot(projectRoot), draftId), { recursive: true, force: true });
+  } catch (_) {}
+  out(receipt);
 } else {
   die('未知命令；可用: write | verify | commit-draft | drop-draft');
 }

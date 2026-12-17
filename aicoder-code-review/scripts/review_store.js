@@ -1,6 +1,7 @@
 'use strict';
 
-// 多轮审查状态存储（唯一读写实现）：changes/<changeId>/review.json + lessons.json + drafts/<draftId>.json
+// 多轮审查状态存储（唯一读写实现）：changes/<changeId>/review.js + lessons.json + drafts/<draftId>.json
+// review.js = window.__REVIEW_STATE__ = {完整台账}; + 运行时 __REVIEW_VIEW__（稳定浏览器契约，引用 STATE）。
 const fs = require('fs');
 const path = require('path');
 
@@ -22,8 +23,41 @@ function changesRoot(projectRoot) { return path.join(reviewRoot(projectRoot), 'c
 function draftsRoot(projectRoot) { return path.join(reviewRoot(projectRoot), 'drafts'); }
 function lessonsPath(projectRoot) { return path.join(reviewRoot(projectRoot), 'lessons.json'); }
 function changeDir(projectRoot, changeId) { return path.join(changesRoot(projectRoot), changeId); }
-function changeFile(projectRoot, changeId) { return path.join(changeDir(projectRoot, changeId), 'review.json'); }
-function draftFile(projectRoot, draftId) { return path.join(draftsRoot(projectRoot), draftId + '.json'); }
+function changeFile(projectRoot, changeId) { return path.join(changeDir(projectRoot, changeId), 'review.js'); }
+function draftFile(projectRoot, draftId) { return path.join(draftsRoot(projectRoot), draftId, 'draft.json'); }
+
+// 浏览器读取的稳定视图：引用 __REVIEW_STATE__，字段固定（status/label/round/reason）。
+// schema 变化时只改本模板的取值，entry.html 不动。
+const STATE_PREFIX = 'window.__REVIEW_STATE__ = ';
+const VIEW_TEMPLATE = `(function () {
+  var s = window.__REVIEW_STATE__;
+  var LABEL = { open: "未决", resolved: "已修复待复核", closed: "已关闭", decided: "决策不改", invalid: "已忽略" };
+  window.__REVIEW_VIEW__ = {
+    get meta() {
+      var fs = (s && s.findings) || [];
+      return {
+        changeId: s && s.changeId,
+        round: s && s.round,
+        total: fs.length,
+        open: fs.filter(function (f) { return f.status === "open"; }).length,
+        fixed: fs.filter(function (f) { return f.status === "resolved" || f.status === "closed"; }).length,
+        ignored: fs.filter(function (f) { return f.status === "decided" || f.status === "invalid"; }).length
+      };
+    },
+    get findings() {
+      var out = {};
+      (((s && s.findings) || [])).forEach(function (f) {
+        out[f.id] = {
+          status: f.status,
+          label: LABEL[f.status] || f.status,
+          round: f.resolvedRound || f.closedRound || f.lastSeenRound,
+          reason: f.reason || ""
+        };
+      });
+      return out;
+    }
+  };
+})();`;
 
 function nowIso() { return new Date().toISOString(); }
 function todayIso() { return nowIso().slice(0, 10); }
@@ -76,20 +110,64 @@ function writeJsonAtomic(file, obj) {
   }
 }
 
+// 从 review.js 提取 STATE：定位固定前缀后的第一个 {，用字符串感知的括号配对找结尾，再 JSON.parse。
+// 这样 STATE 内即使出现 }、" 等字符也不会提前截断；尾部 VIEW 的 IIFE 不参与解析。
+function parseJsState(file) {
+  if (!fs.existsSync(file)) return null;
+  const text = fs.readFileSync(file, 'utf8');
+  const i = text.indexOf(STATE_PREFIX);
+  if (i < 0) return null;
+  const open = text.indexOf('{', i + STATE_PREFIX.length);
+  if (open < 0) return null;
+  let depth = 0, inStr = false, esc = false, end = -1;
+  for (let p = open; p < text.length; p++) {
+    const ch = text[p];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) { end = p + 1; break; } }
+  }
+  if (end < 0) return null;
+  try { return JSON.parse(text.slice(open, end)); } catch (_) { return null; }
+}
+
+// 读取 change：新格式 review.js 优先；仅当 .js 不存在时回退旧 review.json（只读兼容，写回一律 .js）
+function parseChangeState(jsFile) {
+  if (fs.existsSync(jsFile)) return parseJsState(jsFile);
+  return readJson(path.join(path.dirname(jsFile), 'review.json'), null);
+}
+
+function writeChangeAtomic(file, change) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+  const content = STATE_PREFIX + JSON.stringify(change, null, 2) + ';\n\n' + VIEW_TEMPLATE + '\n';
+  fs.writeFileSync(tmp, content, 'utf8');
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    throw e;
+  }
+}
+
 function listChanges(projectRoot) {
   const dir = changesRoot(projectRoot);
   if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const name of fs.readdirSync(dir)) {
-    const f = path.join(dir, name, 'review.json');
-    const data = readJson(f, null);
+    const data = parseChangeState(path.join(dir, name, 'review.js'));
     if (data && data.changeId) out.push(data);
   }
   return out;
 }
 
 function readChange(projectRoot, changeId) {
-  const data = readJson(changeFile(projectRoot, changeId), null);
+  const data = parseChangeState(changeFile(projectRoot, changeId));
   return data && data.changeId ? data : null;
 }
 
@@ -208,7 +286,7 @@ function buildPendingNotice(projectRoot, manifest, draft) {
 }
 
 function saveChange(projectRoot, change) {
-  writeJsonAtomic(changeFile(projectRoot, change.changeId), change);
+  writeChangeAtomic(changeFile(projectRoot, change.changeId), change);
 }
 
 function addAlias(meta, alias) {
@@ -566,7 +644,10 @@ function createDraft(projectRoot, manifest, delta, opts) {
 }
 
 function readDraft(projectRoot, draftId) {
-  return readJson(draftFile(projectRoot, draftId), null);
+  // 新格式 drafts/<id>/draft.json；旧格式 drafts/<id>.json 只读兼容
+  const d = readJson(draftFile(projectRoot, draftId), null);
+  if (d) return d;
+  return readJson(path.join(draftsRoot(projectRoot), draftId + '.json'), null);
 }
 
 function listDrafts(projectRoot) {
@@ -574,14 +655,15 @@ function listDrafts(projectRoot) {
   if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith('.json')) continue;
-    const d = readJson(path.join(dir, name), null);
+    let d = readJson(path.join(dir, name, 'draft.json'), null);       // 新格式目录
+    if (!d && name.endsWith('.json')) d = readJson(path.join(dir, name), null); // 旧格式平铺
     if (d && d.draftId) out.push(d);
   }
   return out;
 }
 
 function deleteDraft(projectRoot, draftId) {
+  // 只删草稿文件，保留同目录的 rounds.js 供 migrateDraftReport 迁移
   try { fs.rmSync(draftFile(projectRoot, draftId), { force: true }); } catch (_) {}
 }
 
@@ -825,5 +907,6 @@ module.exports = {
   readChange, listChanges, listChangesByRecent, saveChange, listDrafts, readDraft, deleteDraft,
   createDraft, commitDraft, dropDraft, recoverDrafts, suggestedChangeId, buildPendingNotice,
   buildFindingsExcerpt, buildLessonsExcerpt, readLessons, applyLessons,
-  normPath,
+  parseChangeState, STATE_PREFIX, VIEW_TEMPLATE,
+  normPath, levelRank,
 };

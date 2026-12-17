@@ -35,7 +35,10 @@ const focusText = (manifest.focusText || '').trim() || '（无特殊要求，按
 const diffDir = manifest.diffDir;
 const projectRoot = manifest.projectRoot || process.cwd();
 const outDir = path.join(workDir, 'prompts');
+const findingsDir = path.join(workDir, 'findings');
 fs.mkdirSync(outDir, { recursive: true });
+fs.mkdirSync(findingsDir, { recursive: true });
+const validateScript = path.join(skillRoot, 'scripts', 'validate_findings.js');
 
 const chunkFiles = new Map(manifest.chunks.map(c => [c.path, c.files]));
 const allChunks = new Set(manifest.chunks.map(c => c.path));
@@ -62,7 +65,9 @@ groups.forEach((group, i) => {
     .replace('{{LEVEL_RULE}}', manifest.levelRule || '')
     .replace('{{FOCUS}}', focusText)
     .replace('{{LESSONS}}', manifest.lessonsText || '（无惯例缓存）')
-    .replace('{{ISSUES}}', manifest.issuesText || '（无历史未决/决策项）');
+    .replace('{{ISSUES}}', manifest.issuesText || '（无历史未决/决策项）')
+    .replace(/\{\{FINDINGS_FILE\}\}/g, path.join(findingsDir, `f${i + 1}.json`))
+    .replace(/\{\{VALIDATE_SCRIPT\}\}/g, validateScript);
   const fp = path.join(outDir, `f${i + 1}.md`);
   fs.writeFileSync(fp, prompt);
   agentPromptFiles.push(fp);
