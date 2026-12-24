@@ -1,6 +1,6 @@
 ---
 name: terminal-assistant
-description: "在 tmux/herdr/hc/zellij 会话里读其它窗格作上下文、在本屏幕执行窗格生成命令并回读时使用。触发词 ez / wz（含 ez1、wz-2 等编号），如「在 ez2 跑一下」「看 wz-1 的日志」。需处于受管会话；普通一次性命令直接用 Bash。"
+description: "ez/wz/az 窗格编号（含 ez1、wz-2 等）或 tmux/herdr/hc/zellij 多窗格场景：读其它窗格作上下文、在本屏其它窗格执行命令并回读时使用。触发词：ez、wz、az。需处于受管会话；普通一次性命令直接用 Bash。"
 ---
 
 # 终端个人助手
