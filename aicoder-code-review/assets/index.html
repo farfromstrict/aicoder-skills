@@ -25,6 +25,8 @@
   .tool-btn:hover { border-color: var(--accent); color: var(--accent); }
   .filter-wrap { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-left: auto; }
   .status-filter { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; color: #374151; background: #fff; }
+  .closed-filter-wrap { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--muted); white-space: nowrap; }
+  .stat-open { color: #dc2626; font-weight: 700; }
   .lvl-details { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; overflow: hidden; background: #fff; }
   .lvl-summary { list-style: none; cursor: pointer; padding: 10px 14px; background: #fafbfc; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; user-select: none; }
   .lvl-summary::-webkit-details-marker { display: none; }
@@ -187,7 +189,8 @@
 
   var FB_STATUSES = [
     { key: 'resolved', label: '修复' },
-    { key: 'invalid', label: '忽略' }
+    { key: 'invalid', label: '忽略' },
+    { key: 'pending', label: '待定' }
   ];
   var DECISION_LABEL = { pending: '待定', fix: '修复', ignore: '忽略' };
 
@@ -229,10 +232,13 @@
   }
   function fbRecord(fid) {
     var x = fbState[fid];
-    if (!x || typeof x !== 'object') return { status: '', note: '' };
+    if (!x || typeof x !== 'object') return { status: '', note: '', round: null, baseStatus: null, baseRound: null };
     return {
       status: typeof x.status === 'string' ? x.status : '',
-      note: typeof x.note === 'string' ? x.note : ''
+      note: typeof x.note === 'string' ? x.note : '',
+      round: x.round != null ? Number(x.round) : null,
+      baseStatus: typeof x.baseStatus === 'string' ? x.baseStatus : null,
+      baseRound: x.baseRound != null ? Number(x.baseRound) : null
     };
   }
   function touchFb(fid) {
@@ -240,47 +246,186 @@
     if (!x || typeof x !== 'object') { x = { status: '', note: '' }; fbState[fid] = x; }
     if (typeof x.status !== 'string') x.status = '';
     if (typeof x.note !== 'string') x.note = '';
+    if (ctx && ctx.round != null) x.round = ctx.round;
+    var led = ledgerInfoOf(fid);
+    if (led) {
+      x.baseStatus = led.status || '';
+      x.baseRound = led.round != null ? led.round : null;
+    }
     return x;
   }
 
-  // 决策：本地反馈优先，其次台账状态；归并为 待定 / 修复 / 忽略
+  // 决策：台账优先；仅当台账仍为 open 且本地草稿属于当前轮次/基准未被后续轮次推进时，本地草稿才覆盖（标本地）
   function decisionFromRaw(st) {
     if (st === 'resolved' || st === 'closed') return 'fix';
     if (st === 'invalid' || st === 'decided') return 'ignore';
     return 'pending';
   }
-  function effectiveDecision(fid) {
-    var loc = fbRecord(fid);
-    if (loc.status) {
-      return {
-        key: decisionFromRaw(loc.status),
-        raw: loc.status,
-        local: true,
-        reason: loc.note || '',
-        round: ctx ? ctx.round : null
-      };
-    }
+  function ledgerInfoOf(fid) {
     var v = window.__REVIEW_VIEW__;
     var fs = (v && v.findings) || {};
-    var st = fs[fid];
-    if (st && st.status) {
+    var e = fs[fid];
+    if (e && e.status) {
+      return { status: e.status, reason: e.reason || '', round: e.round != null ? e.round : null };
+    }
+    var st = window.__REVIEW_STATE__;
+    if (st && Array.isArray(st.findings)) {
+      for (var i = 0; i < st.findings.length; i++) {
+        if (st.findings[i].id === fid) {
+          var f = st.findings[i];
+          var r = f.resolvedRound != null ? f.resolvedRound
+            : (f.closedRound != null ? f.closedRound : f.lastSeenRound);
+          return { status: f.status || '', reason: f.reason || '', round: r != null ? r : null };
+        }
+      }
+    }
+    return null;
+  }
+  // 仅用于清理过期本地反馈草稿（基准是否仍与当前台账一致）；不参与状态/过滤计算
+  function localDraftFresh(fid, loc, led) {
+    if (!led) return true;
+    if (loc.baseStatus == null) return false; // 旧版无基准草稿：台账已加载时视为过期
+    if ((led.status || '') !== loc.baseStatus) return false;
+    var lr = led.round != null ? Number(led.round) : null;
+    var br = loc.baseRound != null ? Number(loc.baseRound) : null;
+    if (lr != null && br != null && lr !== br) return false;
+    return true;
+  }
+  // 状态一律以台账为准；本地反馈只是动作（按钮/备注/反馈文案），不改变 finding 状态
+  function effectiveDecision(fid) {
+    var led = ledgerInfoOf(fid);
+    if (led && led.status) {
       return {
-        key: decisionFromRaw(st.status),
-        raw: st.status,
+        key: decisionFromRaw(led.status),
+        raw: led.status,
         local: false,
-        reason: st.reason || '',
-        round: st.round
+        reason: led.reason || '',
+        round: led.round != null ? led.round : null
       };
     }
     return { key: 'pending', raw: '', local: false, reason: '', round: null };
   }
+  function cleanupStaleFeedback() {
+    if (!window.__REVIEW_VIEW__ && !window.__REVIEW_STATE__) return false;
+    var changed = false;
+    for (var fid in fbState) {
+      if (!Object.prototype.hasOwnProperty.call(fbState, fid)) continue;
+      var rec = fbRecord(fid);
+      if (!rec.status && !rec.note) continue;
+      var led = ledgerInfoOf(fid);
+      if (!led) continue;
+      if (!localDraftFresh(fid, rec, led)) { delete fbState[fid]; changed = true; }
+    }
+    if (changed) saveFb();
+    return changed;
+  }
   function decisionCountsOf(cards) {
     var c = { pending: 0, fix: 0, ignore: 0 };
     for (var i = 0; i < cards.length; i++) {
+      if (cards[i].hidden) continue;
       var k = effectiveDecision(cards[i].getAttribute('data-fid')).key;
       c[k] = (c[k] || 0) + 1;
     }
     return c;
+  }
+
+  function ledgerStatusOf(fid) {
+    var v = window.__REVIEW_VIEW__;
+    var fs = (v && v.findings) || {};
+    var e = fs[fid];
+    if (e && e.status) return e.status;
+    var st = window.__REVIEW_STATE__;
+    if (st && Array.isArray(st.findings)) {
+      for (var i = 0; i < st.findings.length; i++) {
+        if (st.findings[i].id === fid) return st.findings[i].status || '';
+      }
+    }
+    return '';
+  }
+
+  function roundOfFindingId(fid) {
+    var m = /^R(\d+)-/.exec(String(fid || ''));
+    return m ? Number(m[1]) : null;
+  }
+
+  // 每轮报告只展示本轮创建的 finding；历史轮次条目保留在各自轮次页面
+  function applyRoundScope() {
+    var cur = ctx && ctx.round != null ? Number(ctx.round) : null;
+    if (cur == null) return;
+    var cards = view.querySelectorAll('.finding[data-fid]');
+    for (var i = cards.length - 1; i >= 0; i--) {
+      var fr = roundOfFindingId(cards[i].getAttribute('data-fid'));
+      if (fr != null && fr !== cur) cards[i].parentNode.removeChild(cards[i]);
+    }
+    var tpl = view.querySelector('#summary-table-tpl');
+    var rows = tpl ? (tpl.content || tpl).querySelectorAll('tr[data-fid]') : [];
+    for (var r = rows.length - 1; r >= 0; r--) {
+      var rr = roundOfFindingId(rows[r].getAttribute('data-fid'));
+      if (rr != null && rr !== cur) rows[r].parentNode.removeChild(rows[r]);
+    }
+    var groups = view.querySelectorAll('details.lvl-details');
+    for (var g = 0; g < groups.length; g++) {
+      var cnt = groups[g].querySelectorAll('.finding[data-fid]').length;
+      var lc = groups[g].querySelector('.lvl-count');
+      if (lc) { lc.textContent = cnt + ' 项'; lc.className = 'lvl-count ' + (cnt ? 'nonzero' : 'zero'); }
+      if (!cnt) groups[g].hidden = true;
+    }
+  }
+
+  function ensureClosedFilter() {
+    var fw = view.querySelector('.filter-wrap');
+    if (!fw || fw.querySelector('.closed-filter-input')) return;
+    var lab = document.createElement('label');
+    lab.className = 'closed-filter-wrap';
+    lab.innerHTML = '<input type="checkbox" class="closed-filter-input" checked> 过滤已关闭项';
+    fw.insertBefore(lab, fw.firstChild);
+  }
+
+  // 按最新台账 + finding 归属轮次，汇总所选轮次的统计
+  function roundStatsOf(round, m, st) {
+    var list = st && Array.isArray(st.findings) ? st.findings : null;
+    if (list && round != null) {
+      var total = 0, open = 0, fixed = 0, ignored = 0;
+      for (var i = 0; i < list.length; i++) {
+        var f = list[i];
+        var cr = f.createdRound != null ? Number(f.createdRound) : null;
+        if (cr == null) {
+          var mm = /^R(\d+)-/.exec(String(f.id || ''));
+          cr = mm ? Number(mm[1]) : null;
+        }
+        if (cr !== round) continue;
+        total++;
+        var s = f.status || '';
+        if (s === 'resolved' || s === 'closed') fixed++;
+        else if (s === 'decided' || s === 'invalid') ignored++;
+        else open++;
+      }
+      return { total: total, open: open, fixed: fixed, ignored: ignored };
+    }
+    if (m && m.total != null) {
+      return { total: m.total, open: m.open, fixed: m.fixed, ignored: m.ignored };
+    }
+    return null;
+  }
+
+  // 全部 finding 的台账汇总（不区分轮次）
+  function ledgerTotalsOf(m, st) {
+    var list = st && Array.isArray(st.findings) ? st.findings : null;
+    if (list) {
+      var total = 0, open = 0, fixed = 0, ignored = 0;
+      for (var i = 0; i < list.length; i++) {
+        total++;
+        var s = list[i].status || '';
+        if (s === 'resolved' || s === 'closed') fixed++;
+        else if (s === 'decided' || s === 'invalid') ignored++;
+        else open++;
+      }
+      return { total: total, open: open, fixed: fixed, ignored: ignored };
+    }
+    if (m && m.total != null) {
+      return { total: m.total, open: m.open, fixed: m.fixed, ignored: m.ignored };
+    }
+    return null;
   }
 
   function applyLedgerBadges() {
@@ -290,17 +435,31 @@
     if (m || st) {
       var meta = (st && st.meta) || {};
       var cid = (st && st.changeId) || (m && m.changeId) || '';
-      var round = m && m.round != null ? m.round : (st && st.round != null ? st.round : null);
+      var round = ctx && ctx.round != null ? ctx.round
+        : (m && m.round != null ? m.round : (st && st.round != null ? st.round : null));
       var base = meta.baseRef || '（无）';
       if (meta.baseSha) base += '（' + String(meta.baseSha).slice(0, 7) + '）';
-      var parts = ['当前台账'];
-      if (cid) parts.push(cid);
-      parts.push('分支：' + (meta.branch || '（无）'));
-      parts.push('基线：' + base);
-      if (round != null) parts.push('第 ' + round + ' 轮');
-      statusEl.textContent = parts.join(' · ');
+      var parts = [];
+      parts.push('<strong>变更</strong>: ' + esc(cid || '（无）'));
+      parts.push('<strong>分支</strong>: ' + esc(meta.branch || '（无）'));
+      parts.push('<strong>基线</strong>: ' + esc(base));
+      var stat = roundStatsOf(round, m, st);
+      if (round != null && stat) {
+        parts.push('<strong>第 ' + round + ' 轮</strong>: 共 ' + stat.total + ' 个问题 (<strong class="stat-open">未决 ' + stat.open + '</strong> / 已修复 ' + stat.fixed + ' / 忽略 ' + stat.ignored + ')');
+      } else if (round != null) {
+        parts.push('<strong>第 ' + round + ' 轮</strong>');
+      }
+      var totals = ledgerTotalsOf(m, st);
+      if (totals) {
+        parts.push('<strong>总计</strong>: 共 ' + totals.total + ' 个问题 (<strong class="stat-open">未决 ' + totals.open + '</strong> / 已修复 ' + totals.fixed + ' / 忽略 ' + totals.ignored + ')');
+      }
+      statusEl.innerHTML = parts.join(' | ');
     } else {
       statusEl.textContent = '';
+    }
+    if ((m || st) && cleanupStaleFeedback()) {
+      mountFeedback();
+      refreshFbSummary();
     }
     var slots = document.querySelectorAll('[data-status-fid]');
     for (var i = 0; i < slots.length; i++) {
@@ -317,38 +476,45 @@
       b.title = tip;
       slot.appendChild(b);
     }
-    updateTableMeta();
+    ensureClosedFilter();
     applyStatusFilter();
+    updateTableMeta();
   }
 
   function applyStatusFilter() {
+    ensureClosedFilter();
     var sel = view.querySelector('.status-filter');
     var val = sel ? sel.value : '';
+    var cf = view.querySelector('.closed-filter-input');
+    var hideClosed = cf ? !!cf.checked : false;
     var v = window.__REVIEW_VIEW__;
     var cards = view.querySelectorAll('.finding[data-fid]');
     for (var i = 0; i < cards.length; i++) {
       var card = cards[i];
       var fid = card.getAttribute('data-fid');
       var k = effectiveDecision(fid).key;
-      card.hidden = !!val && k !== val;
+      card.hidden = (!!val && k !== val) || (hideClosed && ledgerStatusOf(fid) === 'closed');
     }
     var emptyGroups = view.querySelectorAll('.lvl-details.lvl-empty');
-    for (var eg = 0; eg < emptyGroups.length; eg++) emptyGroups[eg].hidden = !!val;
+    for (var eg = 0; eg < emptyGroups.length; eg++) emptyGroups[eg].hidden = !!(val || hideClosed);
     var groups = view.querySelectorAll('details.lvl-details');
     for (var g = 0; g < groups.length; g++) {
       var grp = groups[g];
-      if (!val) { grp.hidden = false; continue; }
-      var any = false;
       var cs = grp.querySelectorAll('.finding[data-fid]');
-      for (var c = 0; c < cs.length; c++) if (!cs[c].hidden) { any = true; break; }
+      var any = false;
+      var visible = 0;
+      for (var c = 0; c < cs.length; c++) if (!cs[c].hidden) { any = true; visible++; }
       grp.hidden = !any;
+      var lc = grp.querySelector('.lvl-count');
+      if (lc && cs.length) { lc.textContent = visible + ' 项'; lc.className = 'lvl-count ' + (visible ? 'nonzero' : 'zero'); }
     }
     var fw = view.querySelector('.filter-wrap');
     if (fw) fw.hidden = !(v && v.meta);
     var rows = document.querySelectorAll('#summaryTableBody tr[data-fid]');
     for (var r = 0; r < rows.length; r++) {
       var rid = rows[r].getAttribute('data-fid');
-      rows[r].hidden = !!val && effectiveDecision(rid).key !== val;
+      rows[r].hidden = (!!val && effectiveDecision(rid).key !== val) ||
+        (hideClosed && ledgerStatusOf(rid) === 'closed');
     }
   }
 
@@ -404,7 +570,8 @@
 
   function updateTableMeta() {
     var cards = view.querySelectorAll('.finding[data-fid]');
-    var total = cards.length;
+    var total = 0;
+    for (var ti = 0; ti < cards.length; ti++) if (!cards[ti].hidden) total++;
     var counts = decisionCountsOf(cards);
     if (tableMeta) {
       tableMeta.textContent = '问题数量：' + total + ' · 决策统计：待定 ' + counts.pending + ' / 修复 ' + counts.fix + ' / 忽略 ' + counts.ignore;
@@ -518,11 +685,13 @@
         + (r.round == null ? '待确认' : '第 ' + r.round + ' 轮');
       view.innerHTML = '<div class="meta">' + label + ' · ' + esc(r.date || '') + ' · ' + esc(r.summary || '') + '</div>'
         + (r.html || '<p>（无内容）</p>');
+      applyRoundScope();
+      ensureClosedFilter();
       ctx.total = view.querySelectorAll('.finding').length;
       mountFeedback();
       refreshFbSummary();
       updateTableMeta();
-      if (it.state) loadScript(it.state, applyLedgerBadges, applyLedgerBadges);
+      if (it.state) loadScript(it.state + (it.state.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), applyLedgerBadges, applyLedgerBadges);
       else applyLedgerBadges();
     });
   }
@@ -566,7 +735,10 @@
     updateTableMeta();
   });
   view.addEventListener('change', function (e) {
-    if (e.target && e.target.closest && e.target.closest('.status-filter')) applyStatusFilter();
+    if (e.target && e.target.closest && (e.target.closest('.status-filter') || e.target.closest('.closed-filter-input'))) {
+      applyStatusFilter();
+      updateTableMeta();
+    }
   });
 
   fabTable.onclick = function () {

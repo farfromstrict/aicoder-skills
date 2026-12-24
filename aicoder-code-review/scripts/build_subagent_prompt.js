@@ -65,6 +65,7 @@ groups.forEach((group, i) => {
     .replace('{{LEVEL_RULE}}', manifest.levelRule || '')
     .replace('{{FOCUS}}', focusText)
     .replace('{{ISSUES}}', manifest.issuesText || '（无历史未决/决策项）')
+    .replace('{{LESSONS}}', manifest.lessonsText || '（无变更级约定）')
     .replace(/\{\{FINDINGS_FILE\}\}/g, path.join(findingsDir, `f${i + 1}.json`))
     .replace(/\{\{VALIDATE_SCRIPT\}\}/g, validateScript);
   const fp = path.join(outDir, `f${i + 1}.md`);

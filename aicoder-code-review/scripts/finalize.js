@@ -214,12 +214,12 @@ const reportFindings = numbering.map((n, i) => {
 const hasChange = !!(status === 'committed' || (status === 'pendingRetry' && changeId));
 const kind = hasChange ? 'change' : 'draft';
 const reportId = hasChange ? changeId : draft.draftId;
-const entryKey = status === 'committed' ? (changeId + '-r' + round) : draft.draftId;
+const indexKey = status === 'committed' ? (changeId + '-r' + round) : draft.draftId;
 let htmlPath = null;
 try {
   const rendered = renderReport({
     projectRoot, skillRoot,
-    entryKey, kind, id: reportId, round: status === 'committed' ? round : null,
+    indexKey, kind, id: reportId, round: status === 'committed' ? round : null,
     summary: manifest.summary || '', conclusion, overall, controversy,
     findings: reportFindings, warnings, ledgerSummary,
   });

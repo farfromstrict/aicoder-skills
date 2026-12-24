@@ -80,6 +80,7 @@ function summarize() {
       createdAt: (c.meta && c.meta.createdAt) || null,
       lastActivityAt: (c.meta && c.meta.lastActivityAt) || null,
       counts,
+      lessons: Array.isArray(c.lessons) ? c.lessons : [],
       findings: list.map(f => ({
         id: f.id, level: f.level, title: f.title, paths: f.paths || [],
         status: f.status, reason: f.reason || null,

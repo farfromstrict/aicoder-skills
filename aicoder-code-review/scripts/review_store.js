@@ -133,8 +133,11 @@ function parseJsState(file) {
 
 // 读取 change：新格式 review.js 优先；仅当 .js 不存在时回退旧 review.json（只读兼容，写回一律 .js）
 function parseChangeState(jsFile) {
-  if (fs.existsSync(jsFile)) return parseJsState(jsFile);
-  return readJson(path.join(path.dirname(jsFile), 'review.json'), null);
+  let data;
+  if (fs.existsSync(jsFile)) data = parseJsState(jsFile);
+  else data = readJson(path.join(path.dirname(jsFile), 'review.json'), null);
+  if (data && !Array.isArray(data.lessons)) data.lessons = [];
+  return data;
 }
 
 function writeChangeAtomic(file, change) {
@@ -467,6 +470,81 @@ function buildFindingsExcerpt(change, changedFiles, maxChars) {
   return lines.join('\n');
 }
 
+// 变更级 lessons（用户确认的范围/口径；free-text，不设预置分类；不做 finding 统计）
+function activeLessons(change) {
+  const list = (change && Array.isArray(change.lessons)) ? change.lessons : [];
+  return list.filter(l => l && l.status !== 'superseded' && String(l.description || '').trim());
+}
+
+function nextLessonId(lessons) {
+  let max = 0;
+  for (const l of (lessons || [])) {
+    const m = /^L(\d+)$/.exec(String((l && l.id) || ''));
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return 'L' + (max + 1);
+}
+
+function addLesson(projectRoot, changeId, input) {
+  const id = normalizeId(changeId);
+  if (!id) throw new Error('change 标识无效：' + changeId);
+  const change = readChange(projectRoot, id);
+  if (!change) throw new Error('变更不存在：' + id);
+  const inp = input || {};
+  const description = String(inp.description == null ? '' : inp.description).trim();
+  if (!description) throw new Error('lesson description 不能为空');
+  if (!Array.isArray(change.lessons)) change.lessons = [];
+  const round = inp.round != null && Number.isFinite(Number(inp.round)) ? Number(inp.round) : (Number(change.round) || 1);
+  const lesson = { id: nextLessonId(change.lessons), round, description };
+  if (Array.isArray(inp.sourceFindings)) {
+    const src = inp.sourceFindings.map(x => String(x || '').trim()).filter(Boolean);
+    if (src.length) lesson.sourceFindings = Array.from(new Set(src));
+  }
+  lesson.status = inp.status === 'superseded' ? 'superseded' : 'active';
+  change.lessons.push(lesson);
+  if (!change.meta) change.meta = {};
+  change.meta.lastActivityAt = nowIso();
+  saveChange(projectRoot, change);
+  return { status: 'committed', changeId: id, lesson, lessonsCount: activeLessons(change).length };
+}
+
+function setLessonStatus(projectRoot, changeId, lessonId, status) {
+  const id = normalizeId(changeId);
+  if (!id) throw new Error('change 标识无效：' + changeId);
+  if (status !== 'active' && status !== 'superseded') throw new Error('status 仅支持 active | superseded');
+  const change = readChange(projectRoot, id);
+  if (!change) throw new Error('变更不存在：' + id);
+  const lessons = Array.isArray(change.lessons) ? change.lessons : [];
+  const target = lessons.find(l => l && l.id === String(lessonId || '').trim());
+  if (!target) throw new Error('lesson 不存在：' + lessonId);
+  if (target.status === status) return { status: 'unchanged', changeId: id, lesson: target };
+  target.status = status;
+  if (!change.meta) change.meta = {};
+  change.meta.lastActivityAt = nowIso();
+  saveChange(projectRoot, change);
+  return { status: 'committed', changeId: id, lesson: target };
+}
+
+function buildLessonsExcerpt(change, maxChars) {
+  maxChars = maxChars || 4000;
+  const list = activeLessons(change);
+  if (!list.length) return '';
+  const lines = [];
+  let used = 0;
+  let omitted = 0;
+  for (const l of list) {
+    const src = Array.isArray(l.sourceFindings) && l.sourceFindings.length
+      ? '（来源：' + l.sourceFindings.join('、') + '）' : '';
+    let line = '- [' + l.id + '] ' + String(l.description || '').trim() + src;
+    if (line.length > 500) line = line.slice(0, 500) + '…';
+    if (used + line.length + 1 > maxChars) { omitted++; continue; }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  if (omitted) lines.push('- （另有 ' + omitted + ' 条 lesson 因注入预算未列出）');
+  return lines.join('\n');
+}
+
 // 用 verdict ID 反查所属 change：修复/复核写回带 R<round>-<seq>，可据此自动归属，避免人工补录漏步
 function resolveDraftOwner(projectRoot, draft) {
   const ids = ((draft && draft.delta && draft.delta.verdicts) || [])
@@ -567,6 +645,7 @@ function newChange(draft, changeId) {
     round: 0,
     appliedDraftIds: [],
     findings: [],
+    lessons: [],
   };
 }
 
@@ -787,7 +866,7 @@ module.exports = {
   normalizeId, deriveIdFromBranch, ticketOf, resolveChange,
   readChange, listChanges, listChangesByRecent, saveChange, listDrafts, readDraft, deleteDraft,
   createDraft, commitDraft, dropDraft, recoverDrafts, suggestedChangeId, buildPendingNotice,
-  buildFindingsExcerpt,
+  buildFindingsExcerpt, activeLessons, addLesson, setLessonStatus, buildLessonsExcerpt,
   parseChangeState, STATE_PREFIX, VIEW_TEMPLATE,
   normPath, levelRank,
 };

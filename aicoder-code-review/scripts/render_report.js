@@ -19,7 +19,7 @@ function todayIso() { return new Date().toISOString().slice(0, 10); }
 
 function reviewRoot(projectRoot) { return path.join(projectRoot, '.aicoder', 'code-review'); }
 function reportsDir(projectRoot) { return path.join(reviewRoot(projectRoot), 'reports'); }
-function entryPath(projectRoot) { return path.join(reportsDir(projectRoot), 'index.html'); }
+function indexHtmlPath(projectRoot) { return path.join(reportsDir(projectRoot), 'index.html'); }
 function indexPath(projectRoot) { return path.join(reportsDir(projectRoot), 'index.js'); }
 
 // 报告数据目录：committed → changes/<changeId>，pending → drafts/<draftId>
@@ -201,7 +201,7 @@ function buildHtml(d) {
   out.push('</tbody></table></template>');
   return out.join('\n');
 }
-// opts: { projectRoot, skillRoot, entryKey, kind('change'|'draft'), id, round,
+// opts: { projectRoot, skillRoot, indexKey, kind('change'|'draft'), id, round,
 //        summary, conclusion, overall, controversy, findings, warnings, ledgerSummary }
 function renderReport(opts) {
   const o = opts || {};
@@ -209,13 +209,13 @@ function renderReport(opts) {
   const skillRoot = o.skillRoot || path.resolve(__dirname, '..');
   const kind = o.kind === 'draft' ? 'draft' : 'change';
   const id = String(o.id || 'report').replace(/[^A-Za-z0-9._-]/g, '-');
-  const entryKey = String(o.entryKey || id);
+  const indexKey = String(o.indexKey || id);
   const round = o.round == null ? null : Number(o.round);
   const roundsPath = roundsPathFor(projectRoot, kind, id);
 
   // 唯一外壳，只创建一次
-  const ep = entryPath(projectRoot);
-  const tpl = fs.readFileSync(path.join(skillRoot, 'assets', 'report-entry.html'), 'utf8');
+  const ep = indexHtmlPath(projectRoot);
+  const tpl = fs.readFileSync(path.join(skillRoot, 'assets', 'index.html'), 'utf8');
   if (!fs.existsSync(ep) || fs.readFileSync(ep, 'utf8') !== tpl) {
     fs.mkdirSync(reportsDir(projectRoot), { recursive: true });
     fs.writeFileSync(ep, tpl, 'utf8');
@@ -226,13 +226,13 @@ function renderReport(opts) {
     conclusion: o.conclusion, ledgerSummary: o.ledgerSummary, warnings: o.warnings,
     findings: o.findings || [],
   });
-  const entry = {
-    key: entryKey, round, date: todayIso(),
+  const roundItem = {
+    key: indexKey, round, date: todayIso(),
     changeId: kind === 'change' ? id : null,
     summary: o.summary || '', conclusion: o.conclusion || '', html,
   };
-  let rounds = readRounds(roundsPath).filter(r => !(r && r.key === entryKey));
-  rounds.push(entry);
+  let rounds = readRounds(roundsPath).filter(r => !(r && r.key === indexKey));
+  rounds.push(roundItem);
   rounds.sort((a, b) => (b.round == null ? Number.MAX_SAFE_INTEGER : b.round)
     - (a.round == null ? Number.MAX_SAFE_INTEGER : a.round));
   writeRounds(roundsPath, rounds);
@@ -243,16 +243,16 @@ function renderReport(opts) {
     ? (id + ' · ' + (round == null ? '待确认' : '第 ' + round + ' 轮'))
     : (id + ' · 待确认');
   const item = {
-    key: entryKey, kind, label, date: entry.date,
+    key: indexKey, kind, label, date: roundItem.date,
     rounds: relFromReports(projectRoot, roundsPath),
     state: kind === 'change' ? relFromReports(projectRoot, path.join(reviewRoot(projectRoot), 'changes', id, 'review.js')) : null,
   };
-  idx.items = (idx.items || []).filter(i => !(i && i.key === entryKey));
+  idx.items = (idx.items || []).filter(i => !(i && i.key === indexKey));
   idx.items.push(item);
-  idx.currentKey = entryKey;
+  idx.currentKey = indexKey;
   writeIndex(projectRoot, idx);
 
-  return { htmlPath: ep, roundsPath, indexPath: indexPath(projectRoot), entryKey, html };
+  return { htmlPath: ep, roundsPath, indexPath: indexPath(projectRoot), indexKey, html };
 }
 
 // 补录成功后：把草稿的 rounds 迁到 change、更新清单条目并删除草稿目录。
@@ -284,7 +284,7 @@ function migrateDraftReport(projectRoot, draftId, changeId, round) {
 }
 
 module.exports = {
-  renderReport, migrateDraftReport, reportsDir, entryPath, indexPath, roundsPathFor,
+  renderReport, migrateDraftReport, reportsDir, indexHtmlPath, indexPath, roundsPathFor,
   readIndex, writeIndex, readRounds, writeRounds, buildHtml, esc,
 };
 

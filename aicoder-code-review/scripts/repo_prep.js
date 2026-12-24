@@ -302,6 +302,7 @@ const resolvedChange = changeResolution.status === 'resolved'
 const issuesText = changeResolution.status === 'resolved'
   ? store.buildFindingsExcerpt(resolvedChange, changedFileList)
   : '';
+const lessonsText = resolvedChange ? store.buildLessonsExcerpt(resolvedChange) : '';
 const checklistFiles = [];
 if (exts.has('.vue')) checklistFiles.push('vue-checklist.md');
 if (exts.has('.js') || exts.has('.ts') || exts.has('.jsx') || exts.has('.tsx')) checklistFiles.push('js-ts-checklist.md');
@@ -335,7 +336,7 @@ const manifest = {
   base, baseRef, target, targetRef, normalized, commits, changedLines, log, files, chunks,
   diffDir, findingsDir, validateScript, workDir: outRoot, focusText, projectRoot, checklistPath, excludes, levelRule, reviewLevel, subagentMode,
   branch: currentBranch, baseSha: baseCommitSha, changeResolution, recoveryWarnings,
-  issuesText,
+  issuesText, lessonsText,
 };
 const manifestPath = path.join(outRoot, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -346,6 +347,8 @@ const deleted = files.reduce((a, f) => a + (f.deleted || 0), 0);
 const summary = `${files.length} 文件 / +${added}−${deleted}` + (commits ? ` / ${commits} 提交` : '');
 const brief = { divide: chunks.length > 1, uid, summary, baseRef, targetRef };
 if (recoveryWarnings.length) brief.warnings = recoveryWarnings;
+const activeLessonBrief = resolvedChange ? store.activeLessons(resolvedChange).map(l => ({ id: l.id, description: l.description })) : [];
+if (activeLessonBrief.length) brief.lessons = activeLessonBrief;
 if (chunks.length <= 1) {
   // 单块：与多块一致，prompt 落盘，stdout 只给文件路径，避免长单行被 REPL/Read 截断
   const c = chunks[0];
@@ -358,6 +361,7 @@ if (chunks.length <= 1) {
     .replace('{{LEVEL_RULE}}', levelRule)
     .replace('{{FOCUS}}', focusText)
     .replace('{{ISSUES}}', issuesText || '（无历史未决/决策项）')
+    .replace('{{LESSONS}}', lessonsText || '（无变更级约定）')
     .replace(/\{\{FINDINGS_FILE\}\}/g, path.join(findingsDir, 'all.json'))
     .replace(/\{\{VALIDATE_SCRIPT\}\}/g, validateScript);
   const promptPath = path.join(outRoot, 'prompt.md');

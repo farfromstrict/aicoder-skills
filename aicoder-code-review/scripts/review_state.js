@@ -11,6 +11,9 @@
 //   write/verify 带 --change 时直接归属；带 verdict ID 时按 ID 自动归属；否则 pendingConfirm
 //   node review_state.js commit-draft <draftId> [--change id]              # 待确认后补录
 //   node review_state.js drop-draft <draftId>                              # 忽略待确认草稿
+//   node review_state.js add-lesson <uid> "<description>" [--round r] [--source "R1-8,R1-9"] [--change id]
+//   node review_state.js lesson-status <uid> <lessonId> <active|superseded> [--change id]
+//   node review_state.js list-lessons <uid> [--change id]
 //
 // stdout 一行 JSON 回执；错误写 stderr 并 exit 1。
 
@@ -32,6 +35,16 @@ function readManifest(uid) {
   catch (e) { die('manifest 读取失败: ' + e.message); }
   const projectRoot = manifest.projectRoot || process.cwd();
   return { manifest, projectRoot };
+}
+
+function resolveManifestChange(manifest, explicit) {
+  if (explicit) {
+    const id = store.normalizeId(explicit);
+    if (id) return id;
+  }
+  const res = manifest && manifest.changeResolution;
+  if (res && res.status === 'resolved' && res.changeId) return res.changeId;
+  die('未找到目标 change：请传 --change "<id>"');
 }
 
 function emitDraft(projectRoot, manifest, draft) {
@@ -130,6 +143,46 @@ if (cmd === 'write') {
     require('fs').rmSync(require('path').join(store.draftsRoot(projectRoot), draftId), { recursive: true, force: true });
   } catch (_) {}
   out(receipt);
+} else if (cmd === 'add-lesson') {
+  const uid = args[1];
+  const description = args[2];
+  if (!uid || !description || description.indexOf('--') === 0)
+    die('usage: node review_state.js add-lesson <uid> "<description>" [--round r] [--source "R1-8,R1-9"] [--change id]');
+  const { manifest, projectRoot } = readManifest(uid);
+  const takeOpt = (name) => { const i = args.indexOf(name); return i >= 0 ? (args[i + 1] || '') : ''; };
+  const changeId = resolveManifestChange(manifest, takeOpt('--change'));
+  const roundArg = takeOpt('--round');
+  const sourceArg = takeOpt('--source');
+  const sourceFindings = sourceArg ? sourceArg.split(/[,\s]+/).filter(Boolean) : [];
+  try {
+    out(store.addLesson(projectRoot, changeId, {
+      description,
+      round: roundArg !== '' && Number.isFinite(Number(roundArg)) ? Number(roundArg) : null,
+      sourceFindings,
+    }));
+  } catch (e) { die('lesson 写入失败：' + e.message); }
+} else if (cmd === 'lesson-status') {
+  const uid = args[1];
+  const lessonId = args[2];
+  const status = args[3];
+  if (!uid || !lessonId || ['active', 'superseded'].indexOf(status) < 0)
+    die('usage: node review_state.js lesson-status <uid> <lessonId> <active|superseded> [--change id]');
+  const { manifest, projectRoot } = readManifest(uid);
+  const ci = args.indexOf('--change');
+  const changeArg = ci >= 0 ? args[ci + 1] : '';
+  const changeId = resolveManifestChange(manifest, changeArg);
+  try { out(store.setLessonStatus(projectRoot, changeId, lessonId, status)); }
+  catch (e) { die('lesson 更新失败：' + e.message); }
+} else if (cmd === 'list-lessons') {
+  const uid = args[1];
+  if (!uid) die('usage: node review_state.js list-lessons <uid> [--change id]');
+  const { manifest, projectRoot } = readManifest(uid);
+  const ci = args.indexOf('--change');
+  const changeArg = ci >= 0 ? args[ci + 1] : '';
+  const changeId = resolveManifestChange(manifest, changeArg);
+  const change = store.readChange(projectRoot, changeId);
+  if (!change) die('变更不存在：' + changeId);
+  out({ status: 'ok', changeId, lessons: Array.isArray(change.lessons) ? change.lessons : [] });
 } else {
-  die('未知命令；可用: write | verify | commit-draft | drop-draft');
+  die('未知命令；可用: write | verify | commit-draft | drop-draft | add-lesson | lesson-status | list-lessons');
 }
